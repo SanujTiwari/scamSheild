@@ -67,6 +67,14 @@ const authLimiter = rateLimit({
   message: { success: false, message: "Too many authentication attempts. Please try again later." },
 });
 
+const reportLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 15, // 15 report operations per 15 minutes per IP
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: "Too many report submissions. Please try again later." },
+});
+
 // ─── Security: Basic Input Sanitization Middleware ───
 app.use((req, res, next) => {
   // Prevent excessively large payloads from causing memory issues
@@ -86,7 +94,7 @@ app.use("/api/users", userRoutes);
 app.use("/api/jobs", jobRoutes);
 app.use("/api/scans", scanLimiter, scanRoutes);
 app.use("/api/companies", companyRoutes);
-app.use("/api/reports", reportRoutes);
+app.use("/api/reports", reportLimiter, reportRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/chat", scanLimiter, chatRoutes);
 app.use("/api/resume", resumeRoutes);

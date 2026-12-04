@@ -1,42 +1,147 @@
 /**
- * ScamShield URL Intelligence Service
- * External API integration for URL/domain threat intelligence
- * 
- * Integrates:
- * - Google Safe Browsing API (free Lookup API)
- * - VirusTotal API (free Community tier)
- * - WHOIS/RDAP (free public protocol)
- * 
- * All APIs are optional — graceful degradation when unavailable.
+ * ScamShield URL & Domain Intelligence Service
+ * Real external threat intelligence, DNS, SSL/TLS, RDAP, and SSRF-safe redirect analysis.
+ *
+ * Sources integrated:
+ * - Google Safe Browsing Lookup API v4 (optional API key)
+ * - VirusTotal Community API v3 (optional API key)
+ * - URLhaus API by abuse.ch (free, no key required)
+ * - OpenPhish Public Feed + optional PhishTank API
+ * - DNS Resolution (A, AAAA, MX, TXT/SPF/DMARC via Node dns.promises)
+ * - SSL/TLS Certificate Validation (via Node tls)
+ * - WHOIS / RDAP (via rdap.org)
+ * - SSRF-safe Redirect Chain Inspection
+ * - Typosquatting & Brand Impersonation Similarity Detection
+ *
+ * Never fabricates responses. Clearly distinguishes verified, suspicious, unavailable, and inconclusive checks.
  */
 
+const dns = require("dns").promises;
+const net = require("net");
+const tls = require("tls");
 const pool = require("../config/db");
 
-// ─── Cache TTL (24 hours in milliseconds) ───
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+// ─── Cache TTLs ───
+const OPENPHISH_TTL_MS = 60 * 60 * 1000; // 1 hour
+let openPhishCache = { urls: null, domains: null, fetchedAt: 0 };
 
-/**
- * Extract clean domain from a URL string
- */
-const extractDomain = (urlString) => {
+// ─── Known High-Value Brands for Typosquatting Check ───
+const TARGET_BRANDS = [
+  { name: "google", domains: ["google.com", "accounts.google.com", "careers.google.com"] },
+  { name: "microsoft", domains: ["microsoft.com", "careers.microsoft.com", "login.microsoftonline.com"] },
+  { name: "amazon", domains: ["amazon.com", "amazon.in", "amazon.jobs"] },
+  { name: "apple", domains: ["apple.com", "jobs.apple.com"] },
+  { name: "meta", domains: ["meta.com", "facebook.com", "metacareers.com"] },
+  { name: "linkedin", domains: ["linkedin.com"] },
+  { name: "paypal", domains: ["paypal.com"] },
+  { name: "netflix", domains: ["netflix.com"] },
+  { name: "flipkart", domains: ["flipkart.com"] },
+  { name: "paytm", domains: ["paytm.com"] },
+  { name: "phonepe", domains: ["phonepe.com"] },
+  { name: "razorpay", domains: ["razorpay.com"] },
+  { name: "infosys", domains: ["infosys.com"] },
+  { name: "tcs", domains: ["tcs.com"] },
+  { name: "wipro", domains: ["wipro.com"] },
+  { name: "accenture", domains: ["accenture.com"] },
+  { name: "deloitte", domains: ["deloitte.com"] },
+  { name: "sbi", domains: ["onlinesbi.sbi", "sbi.co.in"] },
+  { name: "hdfc", domains: ["hdfcbank.com"] },
+  { name: "icici", domains: ["icicibank.com"] },
+  { name: "naukri", domains: ["naukri.com"] },
+  { name: "indeed", domains: ["indeed.com"] },
+];
+
+// ═══════════════════════════════════════════════
+// URL Parsing & SSRF-Safety Helpers
+// ═══════════════════════════════════════════════
+
+const normalizeUrl = (urlString) => {
+  if (!urlString || typeof urlString !== "string") return null;
+  let normalized = urlString.trim();
+  if (!/^https?:\/\//i.test(normalized)) {
+    normalized = "https://" + normalized;
+  }
   try {
-    // Add protocol if missing for URL constructor
-    let normalized = urlString.trim();
-    if (!normalized.match(/^https?:\/\//i)) {
-      normalized = "https://" + normalized;
-    }
     const parsed = new URL(normalized);
-    return parsed.hostname.toLowerCase();
+    if (!["http:", "https:"].includes(parsed.protocol)) return null;
+    return parsed;
   } catch {
-    // Fallback: try to extract domain manually
-    const cleaned = urlString.replace(/^(https?:\/\/)?(www\.)?/i, "").split("/")[0].split("?")[0].split("#")[0];
-    return cleaned.toLowerCase();
+    return null;
   }
 };
 
-/**
- * Check domain intel cache in database
- */
+const extractDomain = (urlString) => {
+  const parsed = normalizeUrl(urlString);
+  if (parsed) return parsed.hostname.toLowerCase();
+  const cleaned = String(urlString || "")
+    .replace(/^(https?:\/\/)?(www\.)?/i, "")
+    .split("/")[0]
+    .split("?")[0]
+    .split("#")[0];
+  return cleaned.toLowerCase();
+};
+
+const isPrivateOrReservedIp = (ip) => {
+  if (!ip) return true;
+  if (net.isIPv4(ip)) {
+    const parts = ip.split(".").map(Number);
+    const [a, b] = parts;
+    if (a === 0) return true; // 0.0.0.0/8
+    if (a === 10) return true; // 10.0.0.0/8
+    if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+    if (a === 127) return true; // 127.0.0.0/8 loopback
+    if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+    if (a === 192 && b === 168) return true; // 192.168.0.0/16
+    if (a === 192 && b === 0 && parts[2] === 2) return true; // TEST-NET-1
+    if (a >= 224) return true; // Multicast & reserved
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    const lower = ip.toLowerCase();
+    if (lower === "::1" || lower === "::") return true;
+    if (lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) return true;
+    if (lower.startsWith("::ffff:")) {
+      return isPrivateOrReservedIp(lower.replace("::ffff:", ""));
+    }
+    return false;
+  }
+  return true;
+};
+
+const resolveAndValidateHost = async (hostname) => {
+  if (!hostname) return { safe: false, reason: "Empty hostname" };
+  const lower = hostname.toLowerCase();
+  if (lower === "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local") || lower.endsWith(".internal")) {
+    return { safe: false, reason: "Local or internal hostname blocked for SSRF protection" };
+  }
+  if (net.isIP(hostname)) {
+    if (isPrivateOrReservedIp(hostname)) {
+      return { safe: false, reason: "Private or reserved IP address blocked for SSRF protection" };
+    }
+    return { safe: true, addresses: [hostname] };
+  }
+  try {
+    const records = await dns.lookup(hostname, { all: true });
+    const addresses = records.map((r) => r.address);
+    if (addresses.length === 0) {
+      return { safe: false, reason: "Hostname did not resolve to any IP" };
+    }
+    for (const addr of addresses) {
+      if (isPrivateOrReservedIp(addr)) {
+        return { safe: false, reason: `Resolved IP (${addr}) is private/reserved (SSRF blocked)` };
+      }
+    }
+    return { safe: true, addresses };
+  } catch (err) {
+    return { safe: false, reason: `DNS resolution failed: ${err.code || err.message}` };
+  }
+};
+
+// ═══════════════════════════════════════════════
+// Database Cache (24h TTL)
+// ═══════════════════════════════════════════════
+
 const getCachedIntel = async (domain) => {
   try {
     const result = await pool.query(
@@ -52,9 +157,6 @@ const getCachedIntel = async (domain) => {
   return null;
 };
 
-/**
- * Save domain intel to cache
- */
 const saveCachedIntel = async (domain, safeBrowsingResult, virustotalResult, whoisResult) => {
   try {
     await pool.query(
@@ -73,13 +175,13 @@ const saveCachedIntel = async (domain, safeBrowsingResult, virustotalResult, who
 };
 
 // ═══════════════════════════════════════════════
-// Google Safe Browsing API (Lookup API v4)
+// 1. Google Safe Browsing API (Lookup API v4)
 // ═══════════════════════════════════════════════
 
 const checkGoogleSafeBrowsing = async (url) => {
   const apiKey = process.env.GOOGLE_SAFE_BROWSING_API_KEY;
   if (!apiKey) {
-    return { available: false, reason: "API key not configured" };
+    return { available: false, reason: "GOOGLE_SAFE_BROWSING_API_KEY not configured" };
   }
 
   try {
@@ -89,7 +191,7 @@ const checkGoogleSafeBrowsing = async (url) => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          client: { clientId: "scamshield", clientVersion: "2.0" },
+          client: { clientId: "scamshield", clientVersion: "3.0" },
           threatInfo: {
             threatTypes: ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE", "POTENTIALLY_HARMFUL_APPLICATION"],
             platformTypes: ["ANY_PLATFORM"],
@@ -102,9 +204,7 @@ const checkGoogleSafeBrowsing = async (url) => {
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
-      console.error("Safe Browsing API error:", response.status, errorText);
-      return { available: false, reason: `API returned ${response.status}` };
+      return { available: false, reason: `Safe Browsing API returned HTTP ${response.status}` };
     }
 
     const data = await response.json();
@@ -118,27 +218,25 @@ const checkGoogleSafeBrowsing = async (url) => {
         platform: m.platformType,
       })),
       threatCount: matches.length,
+      checkedAt: new Date().toISOString(),
     };
   } catch (err) {
-    console.error("Safe Browsing API error:", err.message);
     return { available: false, reason: err.message };
   }
 };
 
 // ═══════════════════════════════════════════════
-// VirusTotal API (v3 Community)
+// 2. VirusTotal API (v3 Community)
 // ═══════════════════════════════════════════════
 
 const checkVirusTotal = async (url) => {
   const apiKey = process.env.VIRUSTOTAL_API_KEY;
   if (!apiKey) {
-    return { available: false, reason: "API key not configured" };
+    return { available: false, reason: "VIRUSTOTAL_API_KEY not configured" };
   }
 
   try {
-    // VT v3: encode URL as base64 (without padding) for URL lookup
     const urlId = Buffer.from(url).toString("base64").replace(/=+$/, "");
-
     const response = await fetch(
       `https://www.virustotal.com/api/v3/urls/${urlId}`,
       {
@@ -149,7 +247,6 @@ const checkVirusTotal = async (url) => {
     );
 
     if (response.status === 404) {
-      // URL not in VT database — not necessarily safe, just unknown
       return {
         available: true,
         found: false,
@@ -158,15 +255,16 @@ const checkVirusTotal = async (url) => {
         harmless: 0,
         undetected: 0,
         totalEngines: 0,
+        checkedAt: new Date().toISOString(),
       };
     }
 
     if (response.status === 429) {
-      return { available: false, reason: "Rate limit exceeded" };
+      return { available: false, reason: "VirusTotal rate limit exceeded (429)" };
     }
 
     if (!response.ok) {
-      return { available: false, reason: `API returned ${response.status}` };
+      return { available: false, reason: `VirusTotal API returned HTTP ${response.status}` };
     }
 
     const data = await response.json();
@@ -181,22 +279,353 @@ const checkVirusTotal = async (url) => {
       undetected: stats.undetected || 0,
       totalEngines: (stats.malicious || 0) + (stats.suspicious || 0) + (stats.harmless || 0) + (stats.undetected || 0),
       reputation: data?.data?.attributes?.reputation,
-      categories: data?.data?.attributes?.categories || {},
+      checkedAt: new Date().toISOString(),
     };
   } catch (err) {
-    console.error("VirusTotal API error:", err.message);
     return { available: false, reason: err.message };
   }
 };
 
 // ═══════════════════════════════════════════════
-// WHOIS / RDAP (Free Public Protocol)
+// 3. URLhaus API (abuse.ch — free, no key required)
+// ═══════════════════════════════════════════════
+
+const checkUrlHaus = async (url, domain) => {
+  try {
+    const body = new URLSearchParams({ url });
+    const response = await fetch("https://urlhaus-api.abuse.ch/v1/url/", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+      signal: AbortSignal.timeout(7000),
+    });
+
+    if (!response.ok) {
+      return { available: false, reason: `URLhaus returned HTTP ${response.status}` };
+    }
+
+    const data = await response.json();
+    if (data.query_status === "ok") {
+      return {
+        available: true,
+        isThreat: true,
+        threat: data.threat || "malware_download",
+        urlStatus: data.url_status,
+        tags: data.tags || [],
+        reference: data.urlhaus_reference,
+        checkedAt: new Date().toISOString(),
+      };
+    }
+
+    // Also check host if exact URL wasn't listed
+    if (domain) {
+      const hostBody = new URLSearchParams({ host: domain });
+      const hostResp = await fetch("https://urlhaus-api.abuse.ch/v1/host/", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: hostBody.toString(),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (hostResp.ok) {
+        const hostData = await hostResp.json();
+        if (hostData.query_status === "ok" && (hostData.url_count || 0) > 0) {
+          return {
+            available: true,
+            isThreat: true,
+            hostLevelMatch: true,
+            urlCount: hostData.url_count,
+            threat: "host_associated_with_malware",
+            reference: hostData.urlhaus_reference,
+            checkedAt: new Date().toISOString(),
+          };
+        }
+      }
+    }
+
+    return {
+      available: true,
+      isThreat: false,
+      checkedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    return { available: false, reason: err.message };
+  }
+};
+
+// ═══════════════════════════════════════════════
+// 4. OpenPhish Public Feed + Optional PhishTank
+// ═══════════════════════════════════════════════
+
+const checkOpenPhishAndPhishTank = async (url, domain) => {
+  const result = { available: false, isThreat: false, source: "OpenPhish" };
+
+  try {
+    const now = Date.now();
+    if (!openPhishCache.urls || now - openPhishCache.fetchedAt > OPENPHISH_TTL_MS) {
+      const resp = await fetch("https://openphish.com/feed.txt", {
+        method: "GET",
+        signal: AbortSignal.timeout(6000),
+      });
+      if (resp.ok) {
+        const text = await resp.text();
+        const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const urlSet = new Set(lines.map((l) => l.toLowerCase()));
+        const domSet = new Set(lines.map((l) => extractDomain(l)).filter(Boolean));
+        openPhishCache = { urls: urlSet, domains: domSet, fetchedAt: now };
+      }
+    }
+
+    if (openPhishCache.urls) {
+      result.available = true;
+      result.checkedAt = new Date().toISOString();
+      const lowerUrl = url.toLowerCase();
+      if (openPhishCache.urls.has(lowerUrl)) {
+        result.isThreat = true;
+        result.matchType = "exact_url";
+      } else if (domain && openPhishCache.domains.has(domain.toLowerCase())) {
+        result.isThreat = true;
+        result.matchType = "domain";
+      }
+    } else {
+      result.reason = "OpenPhish feed unavailable";
+    }
+  } catch (err) {
+    result.reason = err.message;
+  }
+
+  // Optional PhishTank API check if configured
+  const ptKey = process.env.PHISHTANK_API_KEY;
+  if (ptKey) {
+    try {
+      const form = new URLSearchParams({
+        url,
+        format: "json",
+        app_key: ptKey,
+      });
+      const ptResp = await fetch("https://checkurl.phishtank.com/checkurl/", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": "phishtank/scamshield",
+        },
+        body: form.toString(),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (ptResp.ok) {
+        const ptData = await ptResp.json();
+        result.phishTankChecked = true;
+        if (ptData?.results?.in_database && ptData?.results?.valid) {
+          result.available = true;
+          result.isThreat = true;
+          result.source = "PhishTank";
+          result.phishId = ptData.results.phish_id;
+        }
+      }
+    } catch {
+      // Non-fatal fallback to OpenPhish result
+    }
+  }
+
+  return result;
+};
+
+// ═══════════════════════════════════════════════
+// 5. DNS Resolution & Email Authentication Records
+// ═══════════════════════════════════════════════
+
+const checkDnsRecords = async (domain) => {
+  if (!domain || net.isIP(domain)) {
+    return { available: false, reason: "DNS lookup skipped for raw IP address" };
+  }
+
+  try {
+    const [aRes, aaaaRes, mxRes, txtRes, dmarcRes] = await Promise.allSettled([
+      dns.resolve4(domain),
+      dns.resolve6(domain),
+      dns.resolveMx(domain),
+      dns.resolveTxt(domain),
+      dns.resolveTxt(`_dmarc.${domain}`),
+    ]);
+
+    const a = aRes.status === "fulfilled" ? aRes.value : [];
+    const aaaa = aaaaRes.status === "fulfilled" ? aaaaRes.value : [];
+    const mx = mxRes.status === "fulfilled" ? mxRes.value.map((m) => m.exchange) : [];
+    const txt = txtRes.status === "fulfilled" ? txtRes.value.flat() : [];
+    const dmarcTxt = dmarcRes.status === "fulfilled" ? dmarcRes.value.flat() : [];
+
+    const hasSpf = txt.some((t) => t.toLowerCase().includes("v=spf1"));
+    const hasDmarc = dmarcTxt.some((t) => t.toLowerCase().includes("v=dmarc1"));
+    const resolves = a.length > 0 || aaaa.length > 0;
+
+    return {
+      available: true,
+      resolves,
+      a,
+      aaaa,
+      mx,
+      hasMx: mx.length > 0,
+      hasSpf,
+      hasDmarc,
+      checkedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    return { available: false, reason: err.message };
+  }
+};
+
+// ═══════════════════════════════════════════════
+// 6. SSL/TLS Certificate Validation (SSRF-Safe)
+// ═══════════════════════════════════════════════
+
+const checkSslCertificate = async (domain) => {
+  if (!domain) return { available: false, reason: "No domain provided" };
+
+  const validation = await resolveAndValidateHost(domain);
+  if (!validation.safe) {
+    return { available: false, reason: validation.reason };
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res) => {
+      if (!settled) {
+        settled = true;
+        resolve(res);
+      }
+    };
+
+    try {
+      const socket = tls.connect(
+        {
+          host: domain,
+          port: 443,
+          servername: net.isIP(domain) ? undefined : domain,
+          rejectUnauthorized: false,
+          timeout: 6000,
+        },
+        () => {
+          try {
+            const cert = socket.getPeerCertificate();
+            const authorized = socket.authorized;
+            const authError = socket.authorizationError || null;
+            socket.end();
+
+            if (!cert || Object.keys(cert).length === 0) {
+              return finish({ available: true, hasCertificate: false, valid: false, reason: "No SSL certificate presented" });
+            }
+
+            const validFrom = cert.valid_from ? new Date(cert.valid_from) : null;
+            const validTo = cert.valid_to ? new Date(cert.valid_to) : null;
+            const now = new Date();
+            const daysRemaining = validTo ? Math.floor((validTo - now) / (1000 * 60 * 60 * 24)) : null;
+            const isExpired = validTo ? validTo < now : false;
+
+            finish({
+              available: true,
+              hasCertificate: true,
+              valid: authorized && !isExpired,
+              authorized,
+              authorizationError: authError,
+              isExpired,
+              daysRemaining,
+              issuer: cert.issuer?.O || cert.issuer?.CN || "Unknown",
+              subject: cert.subject?.CN || domain,
+              validFrom: validFrom ? validFrom.toISOString() : null,
+              validTo: validTo ? validTo.toISOString() : null,
+              checkedAt: new Date().toISOString(),
+            });
+          } catch (e) {
+            socket.destroy();
+            finish({ available: false, reason: e.message });
+          }
+        }
+      );
+
+      socket.on("timeout", () => {
+        socket.destroy();
+        finish({ available: false, reason: "TLS handshake timed out" });
+      });
+
+      socket.on("error", (err) => {
+        finish({ available: false, reason: `TLS connection failed: ${err.code || err.message}` });
+      });
+    } catch (err) {
+      finish({ available: false, reason: err.message });
+    }
+  });
+};
+
+// ═══════════════════════════════════════════════
+// 7. SSRF-Safe Redirect Chain Analysis
+// ═══════════════════════════════════════════════
+
+const analyzeRedirects = async (initialUrl, maxHops = 5) => {
+  const chain = [];
+  let currentUrl = initialUrl;
+
+  try {
+    for (let i = 0; i < maxHops; i++) {
+      const parsed = normalizeUrl(currentUrl);
+      if (!parsed) {
+        return { available: false, reason: "Invalid redirect URL", chain };
+      }
+
+      const hostCheck = await resolveAndValidateHost(parsed.hostname);
+      if (!hostCheck.safe) {
+        return { available: false, reason: hostCheck.reason, ssrfBlocked: true, chain };
+      }
+
+      const resp = await fetch(parsed.href, {
+        method: "HEAD",
+        redirect: "manual",
+        signal: AbortSignal.timeout(5000),
+      }).catch(() =>
+        fetch(parsed.href, {
+          method: "GET",
+          redirect: "manual",
+          signal: AbortSignal.timeout(5000),
+        })
+      );
+
+      chain.push({ url: parsed.href, status: resp.status });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get("location");
+        if (!location) break;
+        const nextParsed = new URL(location, parsed.href);
+        currentUrl = nextParsed.href;
+      } else {
+        break;
+      }
+    }
+
+    const initialDomain = extractDomain(initialUrl);
+    const finalUrl = chain[chain.length - 1]?.url || initialUrl;
+    const finalDomain = extractDomain(finalUrl);
+
+    return {
+      available: true,
+      hops: Math.max(0, chain.length - 1),
+      finalUrl,
+      finalDomain,
+      crossDomainRedirect: initialDomain !== finalDomain,
+      chain,
+      checkedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    return { available: false, reason: err.message, chain };
+  }
+};
+
+// ═══════════════════════════════════════════════
+// 8. WHOIS / RDAP (Free Public Protocol)
 // ═══════════════════════════════════════════════
 
 const checkWhoisRdap = async (domain) => {
+  if (!domain || net.isIP(domain)) {
+    return { available: false, reason: "RDAP lookup skipped for raw IP" };
+  }
   try {
-    // Use RDAP (Registration Data Access Protocol) — the modern WHOIS replacement
-    // RDAP is a free, public, standardized protocol maintained by IANA/ICANN
     const response = await fetch(
       `https://rdap.org/domain/${encodeURIComponent(domain)}`,
       {
@@ -207,39 +636,31 @@ const checkWhoisRdap = async (domain) => {
     );
 
     if (!response.ok) {
-      return { available: false, reason: `RDAP returned ${response.status}` };
+      return { available: false, reason: `RDAP returned HTTP ${response.status}` };
     }
 
     const data = await response.json();
 
-    // Extract registration and expiration dates from events
     let registrationDate = null;
     let expirationDate = null;
     let lastChanged = null;
 
-    if (data.events && Array.isArray(data.events)) {
+    if (Array.isArray(data.events)) {
       for (const event of data.events) {
-        if (event.eventAction === "registration") {
-          registrationDate = event.eventDate;
-        } else if (event.eventAction === "expiration") {
-          expirationDate = event.eventDate;
-        } else if (event.eventAction === "last changed") {
-          lastChanged = event.eventDate;
-        }
+        if (event.eventAction === "registration") registrationDate = event.eventDate;
+        else if (event.eventAction === "expiration") expirationDate = event.eventDate;
+        else if (event.eventAction === "last changed") lastChanged = event.eventDate;
       }
     }
 
-    // Calculate domain age in days
     let domainAgeDays = null;
     if (registrationDate) {
       const regDate = new Date(registrationDate);
-      const now = new Date();
-      domainAgeDays = Math.floor((now - regDate) / (1000 * 60 * 60 * 24));
+      domainAgeDays = Math.floor((Date.now() - regDate.getTime()) / (1000 * 60 * 60 * 24));
     }
 
-    // Extract registrar name
     let registrar = null;
-    if (data.entities && Array.isArray(data.entities)) {
+    if (Array.isArray(data.entities)) {
       for (const entity of data.entities) {
         if (entity.roles && entity.roles.includes("registrar")) {
           registrar = entity.vcardArray?.[1]?.find((v) => v[0] === "fn")?.[3] || entity.handle || null;
@@ -256,155 +677,382 @@ const checkWhoisRdap = async (domain) => {
       domainAgeDays,
       registrar,
       status: data.status || [],
+      checkedAt: new Date().toISOString(),
     };
   } catch (err) {
-    console.error("RDAP/WHOIS error:", err.message);
     return { available: false, reason: err.message };
   }
+};
+
+// ═══════════════════════════════════════════════
+// 9. Typosquatting & Homoglyph Detection
+// ═══════════════════════════════════════════════
+
+const levenshtein = (a, b) => {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+};
+
+const normalizeHomoglyphs = (str) =>
+  str
+    .replace(/0/g, "o")
+    .replace(/1/g, "l")
+    .replace(/3/g, "e")
+    .replace(/4/g, "a")
+    .replace(/5/g, "s")
+    .replace(/7/g, "t")
+    .replace(/rn/g, "m");
+
+const detectTyposquatting = (domain) => {
+  if (!domain || net.isIP(domain)) return { suspicious: false };
+  const cleanDomain = domain.toLowerCase().replace(/^www\./, "");
+
+  // Exact match to official brand domain is safe
+  for (const brand of TARGET_BRANDS) {
+    if (brand.domains.some((d) => cleanDomain === d || cleanDomain.endsWith(`.${d}`))) {
+      return { suspicious: false, officialBrand: brand.name };
+    }
+  }
+
+  const label = cleanDomain.split(".")[0];
+  const deHomoglyphed = normalizeHomoglyphs(label);
+
+  for (const brand of TARGET_BRANDS) {
+    // 1. Homoglyph / brand-in-subdomain or brand-with-suffix
+    if (deHomoglyphed.includes(brand.name) && cleanDomain !== `${brand.name}.com`) {
+      return {
+        suspicious: true,
+        targetBrand: brand.name,
+        reason: `Domain "${cleanDomain}" contains or mimics brand "${brand.name}" (potential impersonation/typosquatting)`,
+      };
+    }
+
+    // 2. Edit distance <= 2 for brands >= 5 chars
+    if (brand.name.length >= 5) {
+      const dist = levenshtein(deHomoglyphed, brand.name);
+      if (dist > 0 && dist <= 2) {
+        return {
+          suspicious: true,
+          targetBrand: brand.name,
+          editDistance: dist,
+          reason: `Domain "${cleanDomain}" is visually similar to "${brand.name}.com" (edit distance ${dist})`,
+        };
+      }
+    }
+  }
+
+  return { suspicious: false };
 };
 
 // ═══════════════════════════════════════════════
 // Main Intelligence Gathering Function
 // ═══════════════════════════════════════════════
 
-/**
- * Gather all available intelligence for a URL/domain.
- * Uses cache when available. Returns structured intelligence report.
- * 
- * @param {string} url - The URL to analyze
- * @returns {Object} Intelligence report with scores and source attribution
- */
-const gatherUrlIntelligence = async (url) => {
-  const domain = extractDomain(url);
-  const sources = [];
+const gatherUrlIntelligence = async (url, options = {}) => {
+  const parsed = normalizeUrl(url);
+  const fullUrl = parsed ? parsed.href : url;
+  const domain = extractDomain(fullUrl);
+  const lastChecked = new Date().toISOString();
+
+  const checkedSources = [];
+  const unavailableChecks = [];
+  const findings = [];
+  let confirmedMalicious = false;
   let intelScore = 0;
   let intelMaxScore = 0;
-  const findings = [];
 
-  // 1. Check cache first
-  const cached = await getCachedIntel(domain);
+  // Check DB cache for external APIs (GSB, VT, RDAP)
+  const cached = options.skipCache ? null : await getCachedIntel(domain);
   let safeBrowsingResult, virustotalResult, whoisResult;
 
+  const liveChecksPromise = Promise.all([
+    checkUrlHaus(fullUrl, domain),
+    checkOpenPhishAndPhishTank(fullUrl, domain),
+    checkDnsRecords(domain),
+    checkSslCertificate(domain),
+    options.skipRedirects ? Promise.resolve({ available: false, reason: "Skipped" }) : analyzeRedirects(fullUrl),
+  ]);
+
   if (cached) {
-    safeBrowsingResult = cached.safe_browsing_result || {};
-    virustotalResult = cached.virustotal_result || {};
-    whoisResult = cached.whois_result || {};
+    safeBrowsingResult = cached.safe_browsing_result || { available: false, reason: "Not cached" };
+    virustotalResult = cached.virustotal_result || { available: false, reason: "Not cached" };
+    whoisResult = cached.whois_result || { available: false, reason: "Not cached" };
   } else {
-    // 2. Fetch from all APIs in parallel
     [safeBrowsingResult, virustotalResult, whoisResult] = await Promise.all([
-      checkGoogleSafeBrowsing(url),
-      checkVirusTotal(url),
+      checkGoogleSafeBrowsing(fullUrl),
+      checkVirusTotal(fullUrl),
       checkWhoisRdap(domain),
     ]);
-
-    // 3. Cache results
     await saveCachedIntel(domain, safeBrowsingResult, virustotalResult, whoisResult);
   }
 
-  // ─── Process Google Safe Browsing Results ───
-  if (safeBrowsingResult.available) {
-    sources.push("Google Safe Browsing");
-    intelMaxScore += 40;
+  const [urlHausResult, phishFeedResult, dnsResult, sslResult, redirectResult] = await liveChecksPromise;
 
+  // 1. Google Safe Browsing
+  if (safeBrowsingResult.available) {
+    checkedSources.push({
+      name: "Google Safe Browsing",
+      status: safeBrowsingResult.isThreat ? "Threat Detected" : "Clean",
+      checkedAt: safeBrowsingResult.checkedAt || lastChecked,
+    });
+    intelMaxScore += 45;
     if (safeBrowsingResult.isThreat) {
-      intelScore += 40;
+      confirmedMalicious = true;
+      intelScore += 45;
       findings.push({
         source: "Google Safe Browsing",
         severity: "Critical",
-        finding: `URL flagged as threat: ${safeBrowsingResult.threats.map((t) => t.type.replace(/_/g, " ").toLowerCase()).join(", ")}`,
+        weight: 45,
+        finding: `Confirmed threat match: ${safeBrowsingResult.threats.map((t) => t.type.replace(/_/g, " ").toLowerCase()).join(", ")}`,
       });
     }
+  } else {
+    unavailableChecks.push({ source: "Google Safe Browsing", reason: safeBrowsingResult.reason || "Unavailable" });
   }
 
-  // ─── Process VirusTotal Results ───
+  // 2. VirusTotal
   if (virustotalResult.available) {
-    sources.push("VirusTotal");
+    checkedSources.push({
+      name: "VirusTotal",
+      status: !virustotalResult.found
+        ? "Not in Database"
+        : virustotalResult.malicious > 0
+          ? `${virustotalResult.malicious} Malicious`
+          : "Clean",
+      checkedAt: virustotalResult.checkedAt || lastChecked,
+    });
     intelMaxScore += 35;
 
     if (virustotalResult.found) {
       const { malicious, suspicious, totalEngines } = virustotalResult;
-      const flaggedRatio = totalEngines > 0 ? (malicious + suspicious) / totalEngines : 0;
-
-      if (malicious >= 5 || flaggedRatio > 0.15) {
+      if (malicious >= 5 || (totalEngines > 0 && malicious / totalEngines > 0.15)) {
+        confirmedMalicious = true;
         intelScore += 35;
         findings.push({
           source: "VirusTotal",
           severity: "Critical",
-          finding: `Flagged by ${malicious} security engines as malicious (${suspicious} suspicious) out of ${totalEngines} total engines`,
+          weight: 35,
+          finding: `Flagged by ${malicious}/${totalEngines} security engines as malicious (${suspicious} suspicious)`,
         });
       } else if (malicious >= 1 || suspicious >= 2) {
         intelScore += 20;
         findings.push({
           source: "VirusTotal",
           severity: "High",
-          finding: `Flagged by ${malicious} engine(s) as malicious, ${suspicious} as suspicious out of ${totalEngines} engines`,
+          weight: 20,
+          finding: `Flagged by ${malicious} malicious and ${suspicious} suspicious engine(s) out of ${totalEngines}`,
         });
       } else if (suspicious >= 1) {
         intelScore += 8;
         findings.push({
           source: "VirusTotal",
           severity: "Medium",
-          finding: `${suspicious} security engine(s) flagged this URL as suspicious out of ${totalEngines} engines`,
+          weight: 8,
+          finding: `Flagged as suspicious by ${suspicious}/${totalEngines} engine(s)`,
         });
       }
-    } else {
-      // URL not in VT database — slight risk signal (unknown URL)
-      intelScore += 5;
-      findings.push({
-        source: "VirusTotal",
-        severity: "Low",
-        finding: "URL not found in VirusTotal database (no prior scans recorded)",
-      });
     }
+  } else {
+    unavailableChecks.push({ source: "VirusTotal", reason: virustotalResult.reason || "Unavailable" });
   }
 
-  // ─── Process WHOIS/RDAP Results ───
-  if (whoisResult.available) {
-    sources.push("WHOIS/RDAP");
-    intelMaxScore += 25;
+  // 3. URLhaus (abuse.ch)
+  if (urlHausResult.available) {
+    checkedSources.push({
+      name: "URLhaus (abuse.ch)",
+      status: urlHausResult.isThreat ? "Threat Detected" : "Clean",
+      checkedAt: urlHausResult.checkedAt || lastChecked,
+    });
+    intelMaxScore += 40;
+    if (urlHausResult.isThreat) {
+      confirmedMalicious = true;
+      intelScore += 40;
+      findings.push({
+        source: "URLhaus (abuse.ch)",
+        severity: "Critical",
+        weight: 40,
+        finding: urlHausResult.hostLevelMatch
+          ? `Host associated with ${urlHausResult.urlCount} malware distribution URL(s) in URLhaus`
+          : `Active malware/phishing URL listed in URLhaus (${urlHausResult.threat})`,
+      });
+    }
+  } else {
+    unavailableChecks.push({ source: "URLhaus (abuse.ch)", reason: urlHausResult.reason || "Unavailable" });
+  }
 
+  // 4. OpenPhish / PhishTank
+  if (phishFeedResult.available) {
+    checkedSources.push({
+      name: phishFeedResult.source || "OpenPhish",
+      status: phishFeedResult.isThreat ? "Phishing Match" : "Clean",
+      checkedAt: phishFeedResult.checkedAt || lastChecked,
+    });
+    intelMaxScore += 40;
+    if (phishFeedResult.isThreat) {
+      confirmedMalicious = true;
+      intelScore += 40;
+      findings.push({
+        source: phishFeedResult.source || "OpenPhish",
+        severity: "Critical",
+        weight: 40,
+        finding: `Confirmed active phishing match (${phishFeedResult.matchType || "database"})`,
+      });
+    }
+  } else {
+    unavailableChecks.push({ source: "OpenPhish / PhishTank", reason: phishFeedResult.reason || "Unavailable" });
+  }
+
+  // 5. WHOIS / RDAP
+  if (whoisResult.available) {
+    checkedSources.push({
+      name: "WHOIS / RDAP",
+      status: whoisResult.domainAgeDays !== null ? `Age: ${whoisResult.domainAgeDays}d` : "Record Found",
+      checkedAt: whoisResult.checkedAt || lastChecked,
+    });
+    intelMaxScore += 25;
     if (whoisResult.domainAgeDays !== null) {
       if (whoisResult.domainAgeDays < 30) {
         intelScore += 25;
         findings.push({
-          source: "WHOIS/RDAP",
+          source: "WHOIS / RDAP",
           severity: "High",
-          finding: `Domain registered only ${whoisResult.domainAgeDays} day(s) ago — very new domains are frequently used for phishing`,
+          weight: 25,
+          finding: `Domain registered only ${whoisResult.domainAgeDays} day(s) ago — newly registered domains are high-risk`,
         });
       } else if (whoisResult.domainAgeDays < 90) {
-        intelScore += 15;
+        intelScore += 14;
         findings.push({
-          source: "WHOIS/RDAP",
+          source: "WHOIS / RDAP",
           severity: "Medium",
-          finding: `Domain registered ${whoisResult.domainAgeDays} days ago — relatively new domain`,
-        });
-      } else if (whoisResult.domainAgeDays < 365) {
-        intelScore += 5;
-        findings.push({
-          source: "WHOIS/RDAP",
-          severity: "Low",
-          finding: `Domain is ${whoisResult.domainAgeDays} days old (registered: ${new Date(whoisResult.registrationDate).toLocaleDateString()})`,
+          weight: 14,
+          finding: `Domain registered ${whoisResult.domainAgeDays} days ago — relatively new`,
         });
       }
-      // Domains older than 1 year add nothing — expected for legitimate sites
     }
+  } else {
+    unavailableChecks.push({ source: "WHOIS / RDAP", reason: whoisResult.reason || "Unavailable" });
   }
 
-  // ─── Calculate normalized intel score (0-100) ───
-  const normalizedIntelScore = intelMaxScore > 0
-    ? Math.min(Math.round((intelScore / intelMaxScore) * 100), 100)
-    : 0;
+  // 6. DNS Resolution
+  if (dnsResult.available) {
+    checkedSources.push({
+      name: "DNS Records",
+      status: dnsResult.resolves ? "Resolved" : "No A/AAAA Records",
+      checkedAt: dnsResult.checkedAt || lastChecked,
+    });
+    intelMaxScore += 15;
+    if (!dnsResult.resolves) {
+      intelScore += 12;
+      findings.push({
+        source: "DNS Records",
+        severity: "Medium",
+        weight: 12,
+        finding: "Domain has no active A/AAAA DNS resolution records",
+      });
+    }
+  } else {
+    unavailableChecks.push({ source: "DNS Records", reason: dnsResult.reason || "Unavailable" });
+  }
+
+  // 7. SSL/TLS Certificate
+  if (sslResult.available) {
+    checkedSources.push({
+      name: "SSL/TLS Certificate",
+      status: sslResult.valid ? `Valid (${sslResult.issuer})` : "Invalid / Untrusted",
+      checkedAt: sslResult.checkedAt || lastChecked,
+    });
+    intelMaxScore += 20;
+    if (!sslResult.hasCertificate || !sslResult.valid) {
+      intelScore += 18;
+      findings.push({
+        source: "SSL/TLS Certificate",
+        severity: "High",
+        weight: 18,
+        finding: sslResult.isExpired
+          ? "SSL/TLS certificate has expired"
+          : `SSL/TLS certificate is invalid or untrusted (${sslResult.authorizationError || sslResult.reason || "unverified"})`,
+      });
+    }
+  } else {
+    unavailableChecks.push({ source: "SSL/TLS Certificate", reason: sslResult.reason || "Unavailable" });
+  }
+
+  // 8. Redirect Analysis
+  if (redirectResult.available) {
+    checkedSources.push({
+      name: "Redirect Inspector",
+      status: redirectResult.hops > 0 ? `${redirectResult.hops} hop(s)` : "Direct",
+      checkedAt: redirectResult.checkedAt || lastChecked,
+    });
+    intelMaxScore += 15;
+    if (redirectResult.crossDomainRedirect) {
+      intelScore += 14;
+      findings.push({
+        source: "Redirect Inspector",
+        severity: "Medium",
+        weight: 14,
+        finding: `URL redirects across domains (${domain} → ${redirectResult.finalDomain})`,
+      });
+    }
+  } else if (redirectResult.reason !== "Skipped") {
+    unavailableChecks.push({ source: "Redirect Inspector", reason: redirectResult.reason || "Unavailable" });
+  }
+
+  // 9. Typosquatting Check (local deterministic)
+  const typo = detectTyposquatting(domain);
+  checkedSources.push({
+    name: "Typosquatting Detector",
+    status: typo.suspicious ? `Mimics ${typo.targetBrand}` : "No Brand Mimicry",
+    checkedAt: lastChecked,
+  });
+  intelMaxScore += 25;
+  if (typo.suspicious) {
+    intelScore += 25;
+    findings.push({
+      source: "Typosquatting Detector",
+      severity: "High",
+      weight: 25,
+      finding: typo.reason,
+    });
+  }
+
+  const normalizedIntelScore = confirmedMalicious
+    ? Math.max(85, Math.min(Math.round((intelScore / Math.max(intelMaxScore, 1)) * 100), 100))
+    : intelMaxScore > 0
+      ? Math.min(Math.round((intelScore / intelMaxScore) * 100), 100)
+      : 0;
 
   return {
     domain,
-    sources,
+    url: fullUrl,
+    lastChecked,
+    confirmedMalicious,
+    sources: checkedSources.map((s) => s.name),
+    checkedSources,
+    unavailableChecks,
     score: normalizedIntelScore,
     maxPossibleScore: intelMaxScore,
     findings,
     rawResults: {
       safeBrowsing: safeBrowsingResult,
       virusTotal: virustotalResult,
+      urlHaus: urlHausResult,
+      phishFeed: phishFeedResult,
       whois: whoisResult,
+      dns: dnsResult,
+      ssl: sslResult,
+      redirects: redirectResult,
+      typosquatting: typo,
     },
   };
 };
@@ -412,7 +1060,16 @@ const gatherUrlIntelligence = async (url) => {
 module.exports = {
   gatherUrlIntelligence,
   extractDomain,
+  normalizeUrl,
+  isPrivateOrReservedIp,
+  resolveAndValidateHost,
   checkGoogleSafeBrowsing,
   checkVirusTotal,
+  checkUrlHaus,
+  checkOpenPhishAndPhishTank,
+  checkDnsRecords,
+  checkSslCertificate,
+  analyzeRedirects,
   checkWhoisRdap,
+  detectTyposquatting,
 };

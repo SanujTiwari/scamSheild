@@ -7,6 +7,7 @@ const {
   scanPayment,
   scanRecruiter,
   scanUrl,
+  getAnalytics,
   getScanHistory,
   getSingleScan,
   deleteScan,
@@ -18,6 +19,7 @@ router.post("/payment", protect, scanPayment);
 router.post("/recruiter", protect, scanRecruiter);
 router.post("/url", protect, scanUrl);
 
+router.get("/analytics", protect, getAnalytics);
 router.get("/history", protect, getScanHistory);
 router.get("/:id", protect, getSingleScan);
 router.delete("/:id", protect, deleteScan);

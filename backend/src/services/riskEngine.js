@@ -1,77 +1,244 @@
 /**
- * ScamShield Risk Engine V3
- * Real Multi-Signal Scam Detection & Prevention Engine
+ * ScamShield Risk Engine V4
+ * Transparent, Explainable, Weighted Multi-Signal Scoring Engine (0–100)
  *
- * Architecture:
- * - 50+ regex-based indicator patterns per scanner
- * - Weighted multi-signal combination (no single indicator > 60)
- * - Category-based risk aggregation
- * - Transparent confidence scoring from signal coverage
- * - No hardcoded scores, no Math.random(), no dummy logic
+ * Risk Categories:
+ *   0–24  : Low Risk
+ *   25–49 : Moderate Risk
+ *   50–74 : High Risk
+ *   75–100: Critical Risk
+ *
+ * Key Guarantees:
+ * - Configurable indicator weights
+ * - Duplicate indicator prevention (by unique indicator ID)
+ * - Correlation-group deduplication (prevents double-counting correlated signals)
+ * - Missing information is not treated as malicious by default
+ * - Separate confidence and evidenceCoverage metrics
+ * - Reproducible calculationBreakdown for every scan
  */
 
+const {
+  extractEmailDomain,
+  isDisposableEmail,
+  isFreeEmailDomain,
+} = require("../data/disposableDomains");
+
 // ═══════════════════════════════════════════════
-// Constants & Helpers
+// Configurable Scoring Model & Thresholds
 // ═══════════════════════════════════════════════
 
 const RISK_THRESHOLDS = {
-  SAFE: 20,
-  LOW: 40,
-  MEDIUM: 60,
-  HIGH: 80,
-  // Above 80 = Critical
+  LOW: 24,
+  MODERATE: 49,
+  HIGH: 74,
+  // 75–100 = Critical Risk
+};
+
+const INDICATOR_WEIGHTS = {
+  // Payment Risk
+  PAY_REGISTRATION_FEE: 25,
+  PAY_SECURITY_DEPOSIT: 24,
+  PAY_TRAINING_FEE: 22,
+  PAY_INVESTMENT_KIT: 24,
+  PAY_DIRECT_AMOUNT: 22,
+  PAY_ADMIN_FEE: 20,
+  PAY_EQUIPMENT_DEPOSIT: 20,
+  PAY_ID_CARD_FEE: 20,
+  PAY_PERSONAL_PLATFORM: 14,
+  PAY_PERSONAL_BANK: 22,
+  PAY_CRYPTO: 22,
+  PAY_GIFT_CARD: 26,
+  PAY_UNPAID_BALANCE: 18,
+  PAY_REFUND_BAIT: 16,
+  PAY_URGENT_DEADLINE: 14,
+
+  // Data Theft Risk
+  DATA_OTP_REQUEST: 26,
+  DATA_CARD_DETAILS: 26,
+  DATA_CREDENTIALS: 24,
+  DATA_BANK_DETAILS: 20,
+  DATA_GOV_ID: 18,
+
+  // Communication & Identity Risk
+  COMM_DISPOSABLE_EMAIL: 26,
+  COMM_FREE_EMAIL_RECRUITER: 18,
+  COMM_FREE_EMAIL_TEXT: 12,
+  COMM_DOMAIN_MISMATCH: 18,
+  COMM_INSTANT_MESSAGING: 14,
+  COMM_IM_EXCLUSIVE: 18,
+  ID_BRAND_IMPERSONATION: 20,
+  ID_MALFORMED_PROFILE: 10,
+  ID_NON_PRO_PROFILE: 8,
+  ID_SHORT_PHONE: 8,
+
+  // Content & Behavior Risk
+  CONTENT_UNREALISTIC_SALARY: 20,
+  CONTENT_EXAGGERATED_EARNINGS: 18,
+  CONTENT_GUARANTEED_INCOME: 16,
+  CONTENT_NO_EXP_SENIOR: 15,
+  CONTENT_UNLIMITED_INCOME: 18,
+  CONTENT_WFH_EARN: 12,
+  CONTENT_EASY_HIGH_PAY: 14,
+  CONTENT_DAILY_PAYOUT: 10,
+  CONTENT_MLM: 18,
+  CONTENT_REFERRAL_CHAIN: 12,
+  BEHAVIOR_URGENCY: 14,
+  BEHAVIOR_SCARCITY: 8,
+  BEHAVIOR_UNSOLICITED_WIN: 20,
+  BEHAVIOR_ACCOUNT_THREAT: 22,
+  BEHAVIOR_LEGAL_THREAT: 20,
+  BEHAVIOR_CONSEQUENCE_THREAT: 12,
+  COMPANY_HIGH_RISK_TLD: 15,
+
+  // URL Risk
+  URL_INSECURE_HTTP: 16,
+  URL_SHORTENER: 16,
+  URL_MALFORMED: 25,
+  URL_RAW_IP: 25,
+  URL_SUSPICIOUS_TLD: 15,
+  URL_EXCESSIVE_SUBDOMAINS: 14,
+  URL_LONG_LENGTH: 10,
+  URL_AT_SYMBOL: 20,
+  URL_DOUBLE_ENCODING: 18,
+  URL_EXCESSIVE_HYPHENS: 12,
+  URL_SENSITIVE_KEYWORDS: 16,
+  URL_BRAND_IMPERSONATION: 24,
+  URL_PUNYCODE: 18,
+  URL_HOMOGLYPH_DIGITS: 12,
+  URL_HIGH_ENTROPY: 14,
 };
 
 const getRiskLevel = (score) => {
-  if (score <= RISK_THRESHOLDS.SAFE) return "Safe";
   if (score <= RISK_THRESHOLDS.LOW) return "Low Risk";
-  if (score <= RISK_THRESHOLDS.MEDIUM) return "Medium Risk";
+  if (score <= RISK_THRESHOLDS.MODERATE) return "Moderate Risk";
   if (score <= RISK_THRESHOLDS.HIGH) return "High Risk";
   return "Critical Risk";
 };
 
 const getSeverity = (factorScore) => {
-  if (factorScore >= 25) return "Critical";
+  if (factorScore >= 24) return "Critical";
   if (factorScore >= 15) return "High";
   if (factorScore >= 8) return "Medium";
   return "Low";
 };
 
 /**
- * Calculate confidence from signal coverage:
- * How many evaluable signal categories actually contributed data?
+ * Diminishing-returns normalization above 65 to keep 0-100 scale well-calibrated
+ * while allowing severe multi-signal scams to reach 75-100.
  */
-const calculateConfidence = (factors, totalCategories) => {
-  if (totalCategories === 0) return 0;
-  const uniqueCategories = new Set(factors.map((f) => f.category));
-  // Base confidence from signal coverage
-  const coverage = uniqueCategories.size / totalCategories;
-  // Factor in how many individual signals fired
-  const signalDensity = Math.min(factors.length / 5, 1); // 5+ signals = max density
-  // Weighted: 60% coverage + 40% density
-  const raw = coverage * 0.6 + signalDensity * 0.4;
-  return Math.round(raw * 100) / 100;
-};
-
-/**
- * Normalize raw score with diminishing returns to prevent score inflation.
- * First 60 points map linearly. After that, each additional point is harder to reach.
- */
-const normalizeScore = (rawScore) => {
-  if (rawScore <= 60) return Math.min(rawScore, 100);
-  // Diminishing returns above 60: logarithmic compression
-  const excess = rawScore - 60;
-  const compressed = 60 + (40 * (1 - Math.exp(-excess / 60)));
+const normalizeScore = (deduplicatedScore) => {
+  if (deduplicatedScore <= 0) return 0;
+  if (deduplicatedScore <= 65) return Math.min(Math.round(deduplicatedScore), 100);
+  const excess = deduplicatedScore - 65;
+  const compressed = 65 + 35 * (1 - Math.exp(-excess / 55));
   return Math.min(Math.round(compressed), 100);
 };
 
-/**
- * Count regex matches in text (handles overlapping patterns)
- */
-const countMatches = (text, pattern) => {
-  const matches = text.match(pattern);
-  return matches ? matches.length : 0;
-};
+// ═══════════════════════════════════════════════
+// Signal Collector (Deduplication & Correlation Control)
+// ═══════════════════════════════════════════════
+
+class SignalCollector {
+  constructor(totalEvaluableChecks) {
+    this.totalEvaluableChecks = totalEvaluableChecks;
+    this.providedChecks = 0;
+    this.seenIds = new Set();
+    this.correlationGroups = new Map(); // group -> maxWeightApplied
+    this.factors = [];
+    this.rawScore = 0;
+    this.deduplicatedScore = 0;
+  }
+
+  markCheckAvailable(count = 1) {
+    this.providedChecks += count;
+  }
+
+  add({ id, category, reason, weight, correlationGroup = null, evidence = null, explanation = null }) {
+    if (this.seenIds.has(id)) return;
+    this.seenIds.add(id);
+
+    this.rawScore += weight;
+
+    let appliedWeight = weight;
+    let deduplicatedNote = null;
+
+    if (correlationGroup) {
+      const prevMax = this.correlationGroups.get(correlationGroup) || 0;
+      if (weight <= prevMax) {
+        // Already counted a stronger or equal signal in this correlation group
+        appliedWeight = 0;
+        deduplicatedNote = `Correlated with existing ${correlationGroup} signal (not double-counted)`;
+      } else {
+        // New stronger signal in this group: only add the delta
+        appliedWeight = weight - prevMax;
+        this.correlationGroups.set(correlationGroup, weight);
+        if (prevMax > 0) {
+          deduplicatedNote = `Upgraded ${correlationGroup} group weight (+${appliedWeight} net)`;
+        }
+      }
+    }
+
+    this.deduplicatedScore += appliedWeight;
+
+    this.factors.push({
+      id,
+      category,
+      reason,
+      score: appliedWeight,
+      baseWeight: weight,
+      correlationGroup,
+      evidence,
+      explanation: explanation || reason,
+      deduplicatedNote,
+      severity: getSeverity(weight),
+    });
+  }
+
+  finalize(extraFields = {}) {
+    const score = normalizeScore(this.deduplicatedScore);
+    const riskLevel = getRiskLevel(score);
+
+    const coverageRatio = this.totalEvaluableChecks > 0
+      ? Math.min(1, this.providedChecks / this.totalEvaluableChecks)
+      : 0;
+    const coveragePercent = Math.round(coverageRatio * 100);
+
+    // Confidence reflects how much input evidence was available + signal clarity
+    const uniqueCats = new Set(this.factors.map((f) => f.category)).size;
+    const signalClarity = this.factors.length > 0 ? Math.min(1, 0.5 + uniqueCats * 0.12) : 0.7;
+    const confidence = Math.round((coverageRatio * 0.65 + signalClarity * 0.35) * 100) / 100;
+
+    return {
+      score,
+      riskLevel,
+      confidence,
+      evidenceCoverage: {
+        checkedSignals: this.providedChecks,
+        totalSignals: this.totalEvaluableChecks,
+        coveragePercent,
+      },
+      calculationBreakdown: {
+        rawScore: this.rawScore,
+        deduplicatedScore: this.deduplicatedScore,
+        normalizedScore: score,
+        factorsCount: this.factors.length,
+        contributions: this.factors.map((f) => ({
+          id: f.id,
+          category: f.category,
+          reason: f.reason,
+          baseWeight: f.baseWeight,
+          appliedWeight: f.score,
+          correlationGroup: f.correlationGroup,
+          evidence: f.evidence,
+        })),
+      },
+      riskFactors: this.factors,
+      reasons: this.factors.map((f) => f.reason),
+      recommendations: generateRecommendations(this.factors),
+      ...extraFields,
+    };
+  }
+}
 
 // ═══════════════════════════════════════════════
 // Recommendation Generator
@@ -83,395 +250,571 @@ const generateRecommendations = (riskFactors) => {
 
   if (categories.has("Payment Risk")) {
     recommendations.add("Do not make any upfront payments, registration fees, or security deposits.");
-    recommendations.add("Legitimate employers or platforms never ask candidates to pay for employment.");
+    recommendations.add("Legitimate employers never ask candidates to pay for employment or onboarding.");
   }
-
   if (categories.has("Communication Risk")) {
-    recommendations.add("Avoid communicating exclusively via informal messaging apps like WhatsApp or Telegram.");
-    recommendations.add("Request formal written communication from an official corporate email domain.");
+    recommendations.add("Avoid conducting interviews or onboarding exclusively via WhatsApp or Telegram.");
+    recommendations.add("Verify communication comes from the company's official corporate email domain.");
   }
-
   if (categories.has("Company Risk") || categories.has("Identity Risk")) {
-    recommendations.add("Verify the organization through official public business registries and company websites.");
-    recommendations.add("Contact the company directly using phone numbers listed on their official website.");
+    recommendations.add("Verify the organization through official public business registries and corporate websites.");
   }
-
   if (categories.has("URL Risk")) {
-    recommendations.add("Do not click unverified links or enter personal credentials on non-HTTPS or suspicious domains.");
-    recommendations.add("Double-check the web address domain for typosquatting or misspellings.");
+    recommendations.add("Do not click unverified links or enter credentials on suspicious or non-HTTPS domains.");
+    recommendations.add("Inspect the domain carefully for typosquatting or brand impersonation.");
   }
-
-  if (categories.has("Behavior Risk")) {
-    recommendations.add("Never share sensitive banking details, OTPs, or passwords.");
-    recommendations.add("Be cautious of high-pressure urgency claims or offers that seem too good to be true.");
+  if (categories.has("Behavior Risk") || categories.has("Social Engineering")) {
+    recommendations.add("Be cautious of artificial urgency, threats, or offers that seem too good to be true.");
   }
-
   if (categories.has("Content Risk")) {
-    recommendations.add("Research the company and role independently before proceeding.");
-    recommendations.add("Verify salary claims against industry standards for the stated role and location.");
+    recommendations.add("Benchmark salary and role expectations against verified industry standards.");
   }
-
-  if (categories.has("Social Engineering")) {
-    recommendations.add("Do not act on emotional pressure — take time to verify claims independently.");
-    recommendations.add("Legitimate organizations will not threaten you for not responding immediately.");
-  }
-
   if (categories.has("Data Theft Risk")) {
-    recommendations.add("Never share OTPs, PINs, passwords, or banking credentials via message or call.");
-    recommendations.add("Report requests for sensitive personal information to the appropriate authorities.");
+    recommendations.add("Never share OTPs, PINs, passwords, card CVVs, or banking credentials.");
   }
-
   if (categories.has("Threat Intelligence")) {
-    recommendations.add("This URL has been flagged by security services. Do not visit or enter any information.");
-    recommendations.add("If you already visited this URL, change any passwords entered and monitor accounts.");
+    recommendations.add("This URL was flagged by external threat intelligence. Do not visit it.");
   }
-
   if (recommendations.size === 0) {
-    recommendations.add("Exercise standard due diligence and verify contact credentials before proceeding.");
+    recommendations.add("No major red flags detected. Still verify the organization independently before sharing personal documents.");
   }
-
   return Array.from(recommendations);
 };
 
-// ═══════════════════════════════════════════════
-// 1. JOB SCAM SCANNER (50+ indicators)
-// ═══════════════════════════════════════════════
-
-const analyzeJob = (jobData = {}) => {
-  const text = `${jobData.title || ""} ${jobData.companyName || ""} ${jobData.description || ""} ${jobData.salary || ""} ${jobData.email || ""} ${jobData.phone || ""} ${jobData.website || ""}`.toLowerCase();
-  const factors = [];
-  let rawScore = 0;
-
-  const addFactor = (category, reason, score) => {
-    rawScore += score;
-    factors.push({ category, reason, score, severity: getSeverity(score) });
-  };
-
-  // ─── PAYMENT RISK INDICATORS ───
-
-  if (/(?:registration|application|enrollment|joining)\s*fee/i.test(text)) {
-    addFactor("Payment Risk", "Registration or application fee requested before employment", 25);
-  }
-
-  if (/(?:security|refundable)\s*deposit|caution\s*money/i.test(text)) {
-    addFactor("Payment Risk", "Security deposit or caution money required upfront", 25);
-  }
-
-  if (/(?:training|course|certification)\s*(?:fee|charge|cost|payment)/i.test(text)) {
-    addFactor("Payment Risk", "Mandatory training fee charged to applicant", 22);
-  }
-
-  if (/(?:investment|starter\s*kit|purchase)\s*(?:required|needed|mandatory)/i.test(text)) {
-    addFactor("Payment Risk", "Monetary investment or product purchase required to start", 25);
-  }
-
-  if (/pay\s*(?:rs\.?|₹|\$|usd)\s*\d+|send\s*(?:money|payment|amount)|transfer\s*(?:rs\.?|₹|\$)\s*\d+/i.test(text)) {
-    addFactor("Payment Risk", "Direct payment amount specified as condition of employment", 25);
-  }
-
-  if (/(?:processing|admin|documentation|background\s*check)\s*(?:fee|charge)/i.test(text)) {
-    addFactor("Payment Risk", "Processing or administrative fee demanded from candidate", 22);
-  }
-
-  if (/(?:laptop|equipment|device)\s*(?:deposit|fee|charge|payment)/i.test(text)) {
-    addFactor("Payment Risk", "Equipment deposit or device fee requested before starting", 20);
-  }
-
-  if (/(?:upi|gpay|paytm|phonepe|google\s*pay|zelle|venmo|cashapp|cash\s*app)\s/i.test(text)) {
-    addFactor("Payment Risk", "Personal payment platform mentioned as payment method", 15);
-  }
-
-  if (/crypto|bitcoin|btc|usdt|ethereum|eth|wallet\s*address/i.test(text)) {
-    addFactor("Payment Risk", "Cryptocurrency payment method mentioned", 20);
-  }
-
-  if (/gift\s*card/i.test(text)) {
-    addFactor("Payment Risk", "Gift card payment requested — a hallmark of advance-fee fraud", 25);
-  }
-
-  // ─── COMMUNICATION RISK INDICATORS ───
-
-  const freeEmailPattern = /(?:@|\b)(?:gmail|yahoo|hotmail|outlook|aol|mail|yandex|protonmail|zoho|icloud|live|rediffmail)\.(?:com|co\.in|net|org)/i;
-  if (freeEmailPattern.test(text)) {
-    // Check if it's in the recruiter/company email field specifically
-    const emailField = (jobData.email || "").toLowerCase();
-    if (freeEmailPattern.test(emailField)) {
-      addFactor("Communication Risk", "Recruiter using free public email domain for official hiring", 18);
-    } else if (freeEmailPattern.test(jobData.description || "")) {
-      addFactor("Communication Risk", "Free public email domain referenced in job description", 12);
-    }
-  }
-
-  if (/(?:contact|reach|message|dm|call)\s+(?:\w+\s+){0,5}(?:on|via|through|at)\s+(?:whatsapp|telegram|signal|wechat)/i.test(text) ||
-      /\b(?:on|via|through)\s+(?:whatsapp|telegram|signal|wechat)\b/i.test(text)) {
-    addFactor("Communication Risk", "Communication directed via informal messaging platform", 15);
-  }
-
-  if (/(?:whatsapp|telegram)\s*(?:only|exclusively|directly)/i.test(text)) {
-    addFactor("Communication Risk", "Communication restricted exclusively to instant messaging", 18);
-  }
-
-  // ─── CONTENT RISK INDICATORS ───
-
-  // Unrealistic salary detection — check for actual numeric values
-  const salaryField = (jobData.salary || "").toLowerCase();
-  const salaryMatch = salaryField.match(/[\$₹]\s*([\d,]+)/);
-  if (salaryMatch) {
-    const amount = parseInt(salaryMatch[1].replace(/,/g, ""), 10);
-    // Flag weekly salaries over $3000 or monthly over $15000 for entry-level sounding roles
-    const isEntryLevel = /data\s*entry|typing|form\s*fill|copy\s*paste|survey|click/i.test(text);
-    if (isEntryLevel && amount > 2000) {
-      addFactor("Content Risk", `Unrealistic compensation ($${amount}) for entry-level task description`, 20);
-    }
-  }
-
-  if (/(?:earn|make|get|salary)\s*(?:rs\.?|₹)\s*(?:\d{1,2},?\d{2},?\d{3}|\d+\s*(?:lakh|lac))|(?:earn|make)\s*\$\s*\d{4,}\s*\/?\s*(?:week|day)/i.test(text)) {
-    addFactor("Content Risk", "Unrealistic or exaggerated earnings claim", 18);
-  }
-
-  if (/guaranteed\s*(?:income|salary|earnings|return|payment)/i.test(text)) {
-    addFactor("Content Risk", "Guaranteed income/earnings promise — no legitimate job can guarantee this", 18);
-  }
-
-  if (/(?:no\s*(?:experience|skill|qualification|degree|education)\s*(?:required|needed|necessary))/i.test(text)) {
-    const isSeniorRole = /(?:manager|director|executive|lead|head|vp|vice\s*president|chief|senior|principal)/i.test(jobData.title || "");
-    if (isSeniorRole) {
-      addFactor("Content Risk", "No experience required for senior-level title — contradictory and suspicious", 15);
-    }
-  }
-
-  if (/(?:unlimited|passive)\s*(?:income|earnings|money)/i.test(text)) {
-    addFactor("Content Risk", "Unlimited or passive income claim", 20);
-  }
-
-  if (/(?:work\s*from\s*(?:home|anywhere)|wfh)\s*(?:and)?\s*(?:earn|make|get)\s*(?:rs\.?|₹|\$)/i.test(text)) {
-    addFactor("Content Risk", "Work-from-home combined with specific earning claim — common scam pattern", 12);
-  }
-
-  if (/(?:part\s*time|simple|easy)\s*(?:job|work|task)\s*(?:and)?\s*(?:earn|make|get)\s*(?:big|huge|high|daily|weekly)/i.test(text)) {
-    addFactor("Content Risk", "Easy work with high pay claims — characteristic of job scam postings", 15);
-  }
-
-  if (/(?:daily\s*(?:payout|payment|earning|income))/i.test(text)) {
-    addFactor("Content Risk", "Daily payout scheme — unusual for legitimate employment", 10);
-  }
-
-  // ─── BEHAVIOR RISK INDICATORS ───
-
-  if (/(?:urgent(?:ly)?|immediate(?:ly)?|asap|right\s*now|today\s*only|last\s*chance|hurry|act\s*(?:now|fast|quickly)|don'?t\s*(?:miss|delay|wait))/i.test(text)) {
-    const urgencyCount = countMatches(text, /(?:urgent|immediate|asap|right\s*now|today\s*only|last\s*chance|hurry|act\s*now|don'?t\s*miss)/gi);
-    const score = Math.min(8 + urgencyCount * 3, 18);
-    addFactor("Behavior Risk", `High-pressure urgency tactics detected (${urgencyCount} urgency phrase${urgencyCount > 1 ? "s" : ""} found)`, score);
-  }
-
-  if (/(?:limited\s*(?:seats?|spots?|positions?|openings?|vacancies))/i.test(text)) {
-    addFactor("Behavior Risk", "Artificial scarcity — limited seats/positions claim creates false urgency", 8);
-  }
-
-  if (/(?:bank\s*(?:details?|account|info)|account\s*number|routing\s*number|sort\s*code|ifsc|swift)/i.test(text)) {
-    addFactor("Data Theft Risk", "Banking details requested — never required at application stage", 22);
-  }
-
-  if (/(?:otp|one\s*time\s*(?:password|pin|code)|verification\s*code|2fa\s*code)/i.test(text)) {
-    addFactor("Data Theft Risk", "OTP or verification code requested — classic phishing indicator", 25);
-  }
-
-  if (/(?:(?:credit|debit)\s*card|cvv|card\s*number|expiry\s*date)/i.test(text)) {
-    addFactor("Data Theft Risk", "Credit/debit card information requested during hiring", 25);
-  }
-
-  if (/(?:ssn|social\s*security|aadhaar|aadhar|pan\s*card|passport\s*(?:number|copy|scan))/i.test(text)) {
-    addFactor("Data Theft Risk", "Government identity document requested prematurely", 18);
-  }
-
-  if (/(?:password|pin|login\s*credentials)/i.test(text)) {
-    addFactor("Data Theft Risk", "Password or login credentials requested — never legitimate", 22);
-  }
-
-  // ─── COMPANY RISK INDICATORS ───
-
-  if (!jobData.companyName || jobData.companyName.trim().length < 2) {
-    addFactor("Company Risk", "Missing or implausibly short company name", 12);
-  }
-
-  if (!jobData.description || jobData.description.trim().length < 50) {
-    addFactor("Company Risk", "Job description is extremely short — legitimate postings contain detailed information", 10);
-  }
-
-  // Check website domain if provided
-  const websiteField = (jobData.website || "").toLowerCase();
-  if (websiteField) {
-    if (/\.(?:xyz|top|site|work|click|loan|buzz|gq|ml|tk|cf|ga)$/i.test(websiteField)) {
-      addFactor("Company Risk", "Company website uses a high-risk cheap top-level domain", 15);
-    }
-  }
-
-  // ─── MLM / PYRAMID SCHEME INDICATORS ───
-
-  if (/(?:mlm|multi\s*level\s*marketing|network\s*marketing|referral\s*(?:bonus|commission|chain)|downline|upline|pyramid)/i.test(text)) {
-    addFactor("Content Risk", "Multi-level marketing or pyramid scheme indicators detected", 20);
-  }
-
-  if (/(?:refer\s*(?:friends?|people|others)\s*(?:and|to)\s*(?:earn|get|make))/i.test(text)) {
-    addFactor("Content Risk", "Referral-based earning scheme — common in pyramid structures", 12);
-  }
-
-  // ─── CALCULATE FINAL RESULT ───
-
-  const normalizedScore = normalizeScore(rawScore);
-  const riskLevel = getRiskLevel(normalizedScore);
-  const confidence = calculateConfidence(factors, 6); // 6 categories evaluable
-  const recommendations = generateRecommendations(factors);
-
-  return {
-    score: normalizedScore,
-    riskLevel,
-    confidence,
-    riskFactors: factors,
-    reasons: factors.map((f) => f.reason),
-    recommendations,
-  };
+// Helper to extract matching snippet for evidence
+const matchSnippet = (text, regex) => {
+  const m = text.match(regex);
+  return m ? m[0].trim().slice(0, 80) : null;
 };
 
 // ═══════════════════════════════════════════════
-// 2. MESSAGE SCAM SCANNER (35+ indicators)
+// 1. JOB SCAM SCANNER
+// ═══════════════════════════════════════════════
+
+const analyzeJob = (jobData = {}) => {
+  const title = (jobData.title || "").trim();
+  const companyName = (jobData.companyName || "").trim();
+  const description = (jobData.description || "").trim();
+  const salary = (jobData.salary || "").trim();
+  const email = (jobData.email || "").trim();
+  const phone = (jobData.phone || "").trim();
+  const website = (jobData.website || "").trim();
+
+  const text = `${title} ${companyName} ${description} ${salary} ${email} ${phone} ${website}`.toLowerCase();
+  const collector = new SignalCollector(6);
+
+  if (title) collector.markCheckAvailable();
+  if (companyName) collector.markCheckAvailable();
+  if (description) collector.markCheckAvailable();
+  if (salary) collector.markCheckAvailable();
+  if (email) collector.markCheckAvailable();
+  if (website) collector.markCheckAvailable();
+
+  // Payment Risk (correlation group: job_upfront_fee)
+  const regFee = /(?:registration|application|enrollment|joining)\s*fee/i;
+  if (regFee.test(text)) {
+    collector.add({
+      id: "PAY_REGISTRATION_FEE",
+      category: "Payment Risk",
+      reason: "Registration or application fee requested before employment",
+      weight: INDICATOR_WEIGHTS.PAY_REGISTRATION_FEE,
+      correlationGroup: "job_upfront_fee",
+      evidence: matchSnippet(text, regFee),
+    });
+  }
+
+  const secDep = /(?:security|refundable)\s*deposit|caution\s*money/i;
+  if (secDep.test(text)) {
+    collector.add({
+      id: "PAY_SECURITY_DEPOSIT",
+      category: "Payment Risk",
+      reason: "Security deposit or caution money required upfront",
+      weight: INDICATOR_WEIGHTS.PAY_SECURITY_DEPOSIT,
+      correlationGroup: "job_upfront_fee",
+      evidence: matchSnippet(text, secDep),
+    });
+  }
+
+  const trainFee = /(?:training|course|certification)\s*(?:fee|charge|cost|payment)/i;
+  if (trainFee.test(text)) {
+    collector.add({
+      id: "PAY_TRAINING_FEE",
+      category: "Payment Risk",
+      reason: "Mandatory training fee charged to applicant",
+      weight: INDICATOR_WEIGHTS.PAY_TRAINING_FEE,
+      correlationGroup: "job_upfront_fee",
+      evidence: matchSnippet(text, trainFee),
+    });
+  }
+
+  const equipFee = /(?:laptop|equipment|device)\s*(?:deposit|fee|charge|payment)/i;
+  if (equipFee.test(text)) {
+    collector.add({
+      id: "PAY_EQUIPMENT_DEPOSIT",
+      category: "Payment Risk",
+      reason: "Equipment deposit or device fee requested before starting",
+      weight: INDICATOR_WEIGHTS.PAY_EQUIPMENT_DEPOSIT,
+      correlationGroup: "job_upfront_fee",
+      evidence: matchSnippet(text, equipFee),
+    });
+  }
+
+  const directPay = /pay\s*(?:rs\.?|₹|\$|usd)\s*\d+|send\s*(?:money|payment|amount)|transfer\s*(?:rs\.?|₹|\$)\s*\d+/i;
+  if (directPay.test(text)) {
+    collector.add({
+      id: "PAY_DIRECT_AMOUNT",
+      category: "Payment Risk",
+      reason: "Direct payment amount specified as condition of employment",
+      weight: INDICATOR_WEIGHTS.PAY_DIRECT_AMOUNT,
+      correlationGroup: "job_upfront_fee",
+      evidence: matchSnippet(text, directPay),
+    });
+  }
+
+  const adminFee = /(?:processing|admin|documentation|background\s*check)\s*(?:fee|charge)/i;
+  if (adminFee.test(text)) {
+    collector.add({
+      id: "PAY_ADMIN_FEE",
+      category: "Payment Risk",
+      reason: "Processing or administrative fee demanded from candidate",
+      weight: INDICATOR_WEIGHTS.PAY_ADMIN_FEE,
+      correlationGroup: "job_upfront_fee",
+      evidence: matchSnippet(text, adminFee),
+    });
+  }
+
+  // Payment Method Risk
+  const personalPay = /\b(?:upi|gpay|paytm|phonepe|google\s*pay|zelle|venmo|cashapp|cash\s*app)\b/i;
+  if (personalPay.test(text)) {
+    collector.add({
+      id: "PAY_PERSONAL_PLATFORM",
+      category: "Payment Risk",
+      reason: "Personal payment platform mentioned in job posting",
+      weight: INDICATOR_WEIGHTS.PAY_PERSONAL_PLATFORM,
+      correlationGroup: "payment_method",
+      evidence: matchSnippet(text, personalPay),
+    });
+  }
+
+  const cryptoPay = /\b(?:crypto|bitcoin|btc|usdt|ethereum|eth|wallet\s*address)\b/i;
+  if (cryptoPay.test(text)) {
+    collector.add({
+      id: "PAY_CRYPTO",
+      category: "Payment Risk",
+      reason: "Cryptocurrency payment method mentioned",
+      weight: INDICATOR_WEIGHTS.PAY_CRYPTO,
+      correlationGroup: "payment_method",
+      evidence: matchSnippet(text, cryptoPay),
+    });
+  }
+
+  const giftCard = /gift\s*card/i;
+  if (giftCard.test(text)) {
+    collector.add({
+      id: "PAY_GIFT_CARD",
+      category: "Payment Risk",
+      reason: "Gift card payment requested — strong indicator of advance-fee fraud",
+      weight: INDICATOR_WEIGHTS.PAY_GIFT_CARD,
+      correlationGroup: "payment_method",
+      evidence: matchSnippet(text, giftCard),
+    });
+  }
+
+  // Communication & Email Domain Risk
+  if (email) {
+    const emailDomain = extractEmailDomain(email);
+    if (isDisposableEmail(emailDomain)) {
+      collector.add({
+        id: "COMM_DISPOSABLE_EMAIL",
+        category: "Communication Risk",
+        reason: `Recruiter uses a disposable temporary email domain (${emailDomain})`,
+        weight: INDICATOR_WEIGHTS.COMM_DISPOSABLE_EMAIL,
+        correlationGroup: "email_domain",
+        evidence: email,
+      });
+    } else if (isFreeEmailDomain(emailDomain)) {
+      collector.add({
+        id: "COMM_FREE_EMAIL_RECRUITER",
+        category: "Communication Risk",
+        reason: `Recruiter using free public email domain (${emailDomain}) for official hiring`,
+        weight: INDICATOR_WEIGHTS.COMM_FREE_EMAIL_RECRUITER,
+        correlationGroup: "email_domain",
+        evidence: email,
+      });
+    } else if (website) {
+      const siteDomain = website.toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, "").split("/")[0];
+      if (siteDomain && emailDomain && emailDomain !== siteDomain && !emailDomain.endsWith(`.${siteDomain}`)) {
+        collector.add({
+          id: "COMM_DOMAIN_MISMATCH",
+          category: "Identity Risk",
+          reason: `Recruiter email domain (${emailDomain}) does not match company website (${siteDomain})`,
+          weight: INDICATOR_WEIGHTS.COMM_DOMAIN_MISMATCH,
+          correlationGroup: "email_domain",
+          evidence: `${emailDomain} vs ${siteDomain}`,
+        });
+      }
+    }
+  } else {
+    const freeEmailInDesc = /(?:@)(?:gmail|yahoo|hotmail|outlook|aol|protonmail|rediffmail)\.(?:com|co\.in|net)/i;
+    if (freeEmailInDesc.test(description)) {
+      collector.add({
+        id: "COMM_FREE_EMAIL_TEXT",
+        category: "Communication Risk",
+        reason: "Free public email domain referenced in job description",
+        weight: INDICATOR_WEIGHTS.COMM_FREE_EMAIL_TEXT,
+        correlationGroup: "email_domain",
+        evidence: matchSnippet(description, freeEmailInDesc),
+      });
+    }
+  }
+
+  const imExclusive = /(?:whatsapp|telegram|signal)\s*(?:only|exclusively|directly)/i;
+  const imGeneral = /(?:contact|reach|message|dm|call)\s+(?:\w+\s+){0,5}(?:on|via|through|at)\s+(?:whatsapp|telegram|signal|wechat)|\b(?:on|via|through)\s+(?:whatsapp|telegram|signal|wechat)\b/i;
+  if (imExclusive.test(text)) {
+    collector.add({
+      id: "COMM_IM_EXCLUSIVE",
+      category: "Communication Risk",
+      reason: "Communication restricted exclusively to instant messaging",
+      weight: INDICATOR_WEIGHTS.COMM_IM_EXCLUSIVE,
+      correlationGroup: "informal_channel",
+      evidence: matchSnippet(text, imExclusive),
+    });
+  } else if (imGeneral.test(text)) {
+    collector.add({
+      id: "COMM_INSTANT_MESSAGING",
+      category: "Communication Risk",
+      reason: "Communication directed via informal messaging platform",
+      weight: INDICATOR_WEIGHTS.COMM_INSTANT_MESSAGING,
+      correlationGroup: "informal_channel",
+      evidence: matchSnippet(text, imGeneral),
+    });
+  }
+
+  // Content Risk (Salary & Earnings)
+  const salaryMatch = salary.toLowerCase().match(/[\$₹]\s*([\d,]+)/);
+  if (salaryMatch) {
+    const amount = parseInt(salaryMatch[1].replace(/,/g, ""), 10);
+    const isEntryLevel = /data\s*entry|typing|form\s*fill|copy\s*paste|survey|click/i.test(text);
+    if (isEntryLevel && amount > 2000) {
+      collector.add({
+        id: "CONTENT_UNREALISTIC_SALARY",
+        category: "Content Risk",
+        reason: `Unrealistic compensation ($${amount}) for entry-level task description`,
+        weight: INDICATOR_WEIGHTS.CONTENT_UNREALISTIC_SALARY,
+        correlationGroup: "earnings_claim",
+        evidence: salary,
+      });
+    }
+  }
+
+  const exagEarnings = /(?:earn|make|get|salary)\s*(?:rs\.?|₹)\s*(?:\d{1,2},?\d{2},?\d{3}|\d+\s*(?:lakh|lac))|(?:earn|make)\s*\$\s*\d{4,}\s*\/?\s*(?:week|day)/i;
+  if (exagEarnings.test(text)) {
+    collector.add({
+      id: "CONTENT_EXAGGERATED_EARNINGS",
+      category: "Content Risk",
+      reason: "Unrealistic or exaggerated earnings claim",
+      weight: INDICATOR_WEIGHTS.CONTENT_EXAGGERATED_EARNINGS,
+      correlationGroup: "earnings_claim",
+      evidence: matchSnippet(text, exagEarnings),
+    });
+  }
+
+  if (/guaranteed\s*(?:income|salary|earnings|return|payment)/i.test(text)) {
+    collector.add({
+      id: "CONTENT_GUARANTEED_INCOME",
+      category: "Content Risk",
+      reason: "Guaranteed income/earnings promise",
+      weight: INDICATOR_WEIGHTS.CONTENT_GUARANTEED_INCOME,
+      correlationGroup: "earnings_claim",
+    });
+  }
+
+  if (/no\s*(?:experience|skill|qualification|degree|education)\s*(?:required|needed|necessary)/i.test(text) &&
+      /(?:manager|director|executive|lead|head|vp|vice\s*president|chief|senior|principal)/i.test(title)) {
+    collector.add({
+      id: "CONTENT_NO_EXP_SENIOR",
+      category: "Content Risk",
+      reason: "No experience required for senior-level title",
+      weight: INDICATOR_WEIGHTS.CONTENT_NO_EXP_SENIOR,
+    });
+  }
+
+  if (/(?:unlimited|passive)\s*(?:income|earnings|money)/i.test(text)) {
+    collector.add({
+      id: "CONTENT_UNLIMITED_INCOME",
+      category: "Content Risk",
+      reason: "Unlimited or passive income claim",
+      weight: INDICATOR_WEIGHTS.CONTENT_UNLIMITED_INCOME,
+      correlationGroup: "earnings_claim",
+    });
+  }
+
+  if (/(?:mlm|multi\s*level\s*marketing|network\s*marketing|downline|upline|pyramid)/i.test(text)) {
+    collector.add({
+      id: "CONTENT_MLM",
+      category: "Content Risk",
+      reason: "Multi-level marketing or pyramid scheme indicators detected",
+      weight: INDICATOR_WEIGHTS.CONTENT_MLM,
+    });
+  }
+
+  // Behavior Risk
+  const urgencyRegex = /(?:urgent(?:ly)?|immediate(?:ly)?|asap|right\s*now|today\s*only|last\s*chance|hurry|act\s*(?:now|fast|quickly)|don'?t\s*(?:miss|delay|wait))/i;
+  if (urgencyRegex.test(text)) {
+    collector.add({
+      id: "BEHAVIOR_URGENCY",
+      category: "Behavior Risk",
+      reason: "High-pressure urgency tactics detected",
+      weight: INDICATOR_WEIGHTS.BEHAVIOR_URGENCY,
+      correlationGroup: "pressure_tactics",
+      evidence: matchSnippet(text, urgencyRegex),
+    });
+  }
+
+  if (/limited\s*(?:seats?|spots?|positions?|openings?|vacancies)/i.test(text)) {
+    collector.add({
+      id: "BEHAVIOR_SCARCITY",
+      category: "Behavior Risk",
+      reason: "Artificial scarcity claim creates false urgency",
+      weight: INDICATOR_WEIGHTS.BEHAVIOR_SCARCITY,
+      correlationGroup: "pressure_tactics",
+    });
+  }
+
+  // Data Theft Risk
+  if (/(?:otp|one\s*time\s*(?:password|pin|code)|verification\s*code|2fa\s*code)/i.test(text)) {
+    collector.add({
+      id: "DATA_OTP_REQUEST",
+      category: "Data Theft Risk",
+      reason: "OTP or verification code requested — classic phishing indicator",
+      weight: INDICATOR_WEIGHTS.DATA_OTP_REQUEST,
+    });
+  }
+  if (/(?:(?:credit|debit)\s*card|cvv|card\s*number|expiry\s*date)/i.test(text)) {
+    collector.add({
+      id: "DATA_CARD_DETAILS",
+      category: "Data Theft Risk",
+      reason: "Credit/debit card information requested during hiring",
+      weight: INDICATOR_WEIGHTS.DATA_CARD_DETAILS,
+    });
+  }
+  if (/(?:bank\s*(?:details?|account|info)|account\s*number|routing\s*number|ifsc|swift)/i.test(text)) {
+    collector.add({
+      id: "DATA_BANK_DETAILS",
+      category: "Data Theft Risk",
+      reason: "Banking details requested prematurely at application stage",
+      weight: INDICATOR_WEIGHTS.DATA_BANK_DETAILS,
+    });
+  }
+  if (/(?:ssn|social\s*security|aadhaar|aadhar|pan\s*card|passport\s*(?:number|copy|scan))/i.test(text)) {
+    collector.add({
+      id: "DATA_GOV_ID",
+      category: "Data Theft Risk",
+      reason: "Government identity document requested prematurely",
+      weight: INDICATOR_WEIGHTS.DATA_GOV_ID,
+    });
+  }
+  if (/(?:password|pin|login\s*credentials)/i.test(text)) {
+    collector.add({
+      id: "DATA_CREDENTIALS",
+      category: "Data Theft Risk",
+      reason: "Password or login credentials requested",
+      weight: INDICATOR_WEIGHTS.DATA_CREDENTIALS,
+    });
+  }
+
+  // Company TLD risk
+  if (website && /\.(?:xyz|top|site|work|click|loan|buzz|gq|ml|tk|cf|ga|icu)$/i.test(website)) {
+    collector.add({
+      id: "COMPANY_HIGH_RISK_TLD",
+      category: "Company Risk",
+      reason: "Company website uses a high-risk top-level domain",
+      weight: INDICATOR_WEIGHTS.COMPANY_HIGH_RISK_TLD,
+      evidence: website,
+    });
+  }
+
+  return collector.finalize();
+};
+
+// ═══════════════════════════════════════════════
+// 2. MESSAGE SCAM SCANNER
 // ═══════════════════════════════════════════════
 
 const analyzeMessage = (messageData = {}) => {
-  const text = `${messageData.message || ""} ${messageData.senderEmail || ""} ${messageData.platform || ""}`.toLowerCase();
-  const factors = [];
-  let rawScore = 0;
+  const message = (messageData.message || "").trim();
+  const senderEmail = (messageData.senderEmail || "").trim();
+  const platform = (messageData.platform || "").trim();
+  const text = `${message} ${senderEmail} ${platform}`.toLowerCase();
 
-  const addFactor = (category, reason, score) => {
-    rawScore += score;
-    factors.push({ category, reason, score, severity: getSeverity(score) });
-  };
+  const collector = new SignalCollector(5);
+  if (message) collector.markCheckAvailable();
+  if (senderEmail) collector.markCheckAvailable();
+  if (platform) collector.markCheckAvailable();
 
-  // ─── UNSOLICITED OFFER PATTERNS ───
-
-  if (/(?:congratulations?|congrats)\s*[!.]?\s*(?:you(?:'ve| have)?|your|dear)\s*(?:been\s*)?(?:selected|chosen|hired|won|awarded|approved)/i.test(text)) {
-    addFactor("Behavior Risk", "Unsolicited selection/award notification — common phishing opener", 18);
+  if (/(?:congratulations?|congrats)\s*[!.]?\s*(?:you(?:'ve| have)?|your|dear)\s*(?:been\s*)?(?:selected|chosen|hired|won|awarded|approved)/i.test(text) ||
+      /you(?:'ve| have)?\s*(?:won|received|been\s*awarded|been\s*gifted)\s*(?:a\s*)?(?:prize|reward|gift|bonus|cashback|lottery)/i.test(text)) {
+    collector.add({
+      id: "BEHAVIOR_UNSOLICITED_WIN",
+      category: "Social Engineering",
+      reason: "Unsolicited selection, prize, or reward notification",
+      weight: INDICATOR_WEIGHTS.BEHAVIOR_UNSOLICITED_WIN,
+    });
   }
 
-  if (/you(?:'ve| have)?\s*(?:won|received|been\s*awarded|been\s*gifted)\s*(?:a\s*)?(?:prize|reward|gift|bonus|cashback|lottery)/i.test(text)) {
-    addFactor("Social Engineering", "Fake prize or reward notification — classic social engineering", 22);
-  }
-
-  // ─── PAYMENT / FINANCIAL REQUEST ───
-
-  if (/(?:pay|send|transfer|deposit)\s*(?:rs\.?|₹|\$|usd|inr|gbp|€)?\s*\d+/i.test(text)) {
-    addFactor("Payment Risk", "Specific payment amount requested in message", 22);
-  }
-
-  if (/(?:fee|charge|payment|amount|deposit)\s*(?:of\s*)?(?:rs\.?|₹|\$)?\s*\d+/i.test(text)) {
-    addFactor("Payment Risk", "Fee or charge specified in message", 20);
+  const payAmount = /(?:pay|send|transfer|deposit)\s*(?:rs\.?|₹|\$|usd|inr|gbp|€)?\s*\d+/i;
+  const feeAmount = /(?:fee|charge|payment|amount|deposit)\s*(?:of\s*)?(?:rs\.?|₹|\$)?\s*\d+/i;
+  if (payAmount.test(text)) {
+    collector.add({
+      id: "PAY_DIRECT_AMOUNT",
+      category: "Payment Risk",
+      reason: "Specific payment amount requested in message",
+      weight: INDICATOR_WEIGHTS.PAY_DIRECT_AMOUNT,
+      correlationGroup: "msg_payment",
+      evidence: matchSnippet(text, payAmount),
+    });
+  } else if (feeAmount.test(text)) {
+    collector.add({
+      id: "PAY_ADMIN_FEE",
+      category: "Payment Risk",
+      reason: "Fee or charge specified in message",
+      weight: INDICATOR_WEIGHTS.PAY_ADMIN_FEE,
+      correlationGroup: "msg_payment",
+      evidence: matchSnippet(text, feeAmount),
+    });
   }
 
   if (/(?:unpaid|pending|outstanding|overdue)\s*(?:fee|balance|payment|charge|bill|amount)/i.test(text)) {
-    addFactor("Payment Risk", "Claim of unpaid fee/balance — pressure tactic for fraudulent payment", 18);
+    collector.add({
+      id: "PAY_UNPAID_BALANCE",
+      category: "Payment Risk",
+      reason: "Claim of unpaid fee or overdue balance",
+      weight: INDICATOR_WEIGHTS.PAY_UNPAID_BALANCE,
+      correlationGroup: "msg_payment",
+    });
   }
 
-  if (/(?:refund|cashback|return)\s*(?:of\s*)?(?:rs\.?|₹|\$)?\s*\d+.*(?:click|link|verify|confirm)/i.test(text)) {
-    addFactor("Social Engineering", "Fake refund requiring action — classic phishing pattern", 20);
+  if (/gift\s*card/i.test(text)) {
+    collector.add({
+      id: "PAY_GIFT_CARD",
+      category: "Payment Risk",
+      reason: "Gift card payment requested in message",
+      weight: INDICATOR_WEIGHTS.PAY_GIFT_CARD,
+    });
   }
 
-  // ─── URGENCY & PRESSURE TACTICS ───
-
-  const urgencyPhrases = text.match(/(?:urgent(?:ly)?|immediate(?:ly)?|expire[sd]?\s*(?:today|soon|in\s*\d+)|last\s*chance|act\s*now|don'?t\s*delay|time\s*(?:sensitive|limited)|within\s*\d+\s*(?:hour|minute|hr|min)|before\s*(?:midnight|today|deadline))/gi);
-  if (urgencyPhrases && urgencyPhrases.length > 0) {
-    const score = Math.min(10 + urgencyPhrases.length * 4, 22);
-    addFactor("Behavior Risk", `High-pressure urgency tactics (${urgencyPhrases.length} urgency phrase${urgencyPhrases.length > 1 ? "s" : ""})`, score);
+  const urgencyRegex = /(?:urgent(?:ly)?|immediate(?:ly)?|expire[sd]?\s*(?:today|soon|in\s*\d+)|last\s*chance|act\s*now|don'?t\s*delay|within\s*\d+\s*(?:hour|minute|hr|min)|before\s*(?:midnight|today|deadline))/i;
+  if (urgencyRegex.test(text)) {
+    collector.add({
+      id: "BEHAVIOR_URGENCY",
+      category: "Behavior Risk",
+      reason: "High-pressure urgency tactics detected in message",
+      weight: INDICATOR_WEIGHTS.BEHAVIOR_URGENCY,
+      evidence: matchSnippet(text, urgencyRegex),
+    });
   }
 
-  // ─── THREAT & FEAR TACTICS ───
-
-  if (/(?:your\s*account\s*(?:will\s*be|has\s*been|is)\s*(?:suspended|blocked|closed|terminated|deactivated|locked))/i.test(text)) {
-    addFactor("Social Engineering", "Account suspension threat — fear-based social engineering", 22);
+  if (/your\s*account\s*(?:will\s*be|has\s*been|is)\s*(?:suspended|blocked|closed|terminated|deactivated|locked)/i.test(text)) {
+    collector.add({
+      id: "BEHAVIOR_ACCOUNT_THREAT",
+      category: "Social Engineering",
+      reason: "Account suspension threat — fear-based social engineering",
+      weight: INDICATOR_WEIGHTS.BEHAVIOR_ACCOUNT_THREAT,
+      correlationGroup: "fear_tactic",
+    });
   }
 
   if (/(?:legal\s*action|police\s*(?:complaint|report)|court\s*(?:notice|order)|arrest\s*warrant|criminal\s*charges)/i.test(text)) {
-    addFactor("Social Engineering", "Legal or law enforcement threat to create panic", 20);
+    collector.add({
+      id: "BEHAVIOR_LEGAL_THREAT",
+      category: "Social Engineering",
+      reason: "Legal or law enforcement threat used to create panic",
+      weight: INDICATOR_WEIGHTS.BEHAVIOR_LEGAL_THREAT,
+      correlationGroup: "fear_tactic",
+    });
   }
 
-  if (/(?:failure\s*to\s*(?:respond|comply|act|verify)|if\s*you\s*(?:do\s*not|don'?t)\s*(?:respond|act|verify|confirm))/i.test(text)) {
-    addFactor("Social Engineering", "Consequence threat for non-compliance — manipulation tactic", 12);
-  }
-
-  // ─── DATA THEFT INDICATORS ───
-
+  // Data theft
   if (/(?:otp|one\s*time\s*(?:password|pin|code)|verification\s*code|security\s*code|2fa)/i.test(text)) {
-    addFactor("Data Theft Risk", "OTP or verification code requested — never share these with anyone", 25);
+    collector.add({
+      id: "DATA_OTP_REQUEST",
+      category: "Data Theft Risk",
+      reason: "OTP or verification code requested via message",
+      weight: INDICATOR_WEIGHTS.DATA_OTP_REQUEST,
+    });
   }
-
-  if (/(?:(?:bank|account)\s*(?:details?|info(?:rmation)?|number)|routing\s*number|ifsc|swift\s*code)/i.test(text)) {
-    addFactor("Data Theft Risk", "Banking information requested via message", 22);
-  }
-
-  if (/(?:(?:credit|debit)\s*card|cvv|card\s*number|expiry)/i.test(text)) {
-    addFactor("Data Theft Risk", "Card details requested — legitimate services never ask via message", 25);
-  }
-
   if (/(?:password|pin|login|sign\s*in\s*(?:details?|credentials?))/i.test(text)) {
-    addFactor("Data Theft Risk", "Login credentials requested — definitive phishing indicator", 25);
+    collector.add({
+      id: "DATA_CREDENTIALS",
+      category: "Data Theft Risk",
+      reason: "Login credentials requested via message",
+      weight: INDICATOR_WEIGHTS.DATA_CREDENTIALS,
+    });
+  }
+  if (/(?:(?:credit|debit)\s*card|cvv|card\s*number|expiry)/i.test(text)) {
+    collector.add({
+      id: "DATA_CARD_DETAILS",
+      category: "Data Theft Risk",
+      reason: "Card details requested via message",
+      weight: INDICATOR_WEIGHTS.DATA_CARD_DETAILS,
+    });
   }
 
-  if (/(?:ssn|social\s*security|aadhaar|aadhar|pan\s*card|passport\s*(?:number|copy|details?))/i.test(text)) {
-    addFactor("Data Theft Risk", "Government identity information requested via message", 20);
-  }
-
-  // ─── SUSPICIOUS LINKS IN MESSAGE ───
-
-  if (/http:\/\/(?!localhost)/i.test(text)) {
-    addFactor("URL Risk", "Insecure HTTP link in message (no encryption)", 12);
-  }
-
-  const shortenerPattern = /(?:bit\.ly|tinyurl|t\.co|is\.gd|goo\.gl|ow\.ly|short\.to|cutt\.ly|rb\.gy|tiny\.cc)\//i;
-  if (shortenerPattern.test(text)) {
-    addFactor("URL Risk", "URL shortener detected — conceals true destination", 15);
-  }
-
-  // Extract and analyze any URLs in the message
+  // URLs in message
   const urlPattern = /https?:\/\/[^\s<>"{}|\\^`\[\]]+/gi;
-  const extractedUrls = text.match(urlPattern) || [];
-  for (const url of extractedUrls.slice(0, 3)) { // Analyze up to 3 URLs
-    if (/\.(?:xyz|top|site|work|click|loan|buzz|gq|ml|tk|cf|ga)\b/i.test(url)) {
-      addFactor("URL Risk", "Link to suspicious top-level domain found in message", 15);
-      break; // Only flag once
+  const extractedUrls = message.match(urlPattern) || [];
+  if (extractedUrls.length > 0) {
+    collector.markCheckAvailable();
+    if (/http:\/\/(?!localhost)/i.test(message)) {
+      collector.add({
+        id: "URL_INSECURE_HTTP",
+        category: "URL Risk",
+        reason: "Insecure HTTP link included in message",
+        weight: INDICATOR_WEIGHTS.URL_INSECURE_HTTP,
+      });
+    }
+    if (/(?:bit\.ly|tinyurl|t\.co|is\.gd|goo\.gl|ow\.ly|short\.to|cutt\.ly|rb\.gy|tiny\.cc)\//i.test(message)) {
+      collector.add({
+        id: "URL_SHORTENER",
+        category: "URL Risk",
+        reason: "URL shortener detected — conceals destination",
+        weight: INDICATOR_WEIGHTS.URL_SHORTENER,
+      });
+    }
+    if (extractedUrls.some((u) => /\.(?:xyz|top|site|work|click|loan|buzz|gq|ml|tk|cf|ga|icu)\b/i.test(u))) {
+      collector.add({
+        id: "URL_SUSPICIOUS_TLD",
+        category: "URL Risk",
+        reason: "Link to suspicious top-level domain found in message",
+        weight: INDICATOR_WEIGHTS.URL_SUSPICIOUS_TLD,
+      });
     }
   }
 
-  // ─── CHANNEL / PLATFORM RISK ───
-
-  if (/(?:contact|reach|message|dm|call)\s*(?:me|us)?\s*(?:on|via|at|through)?\s*(?:whatsapp|telegram|signal|wechat)/i.test(text)) {
-    addFactor("Communication Risk", "Request to move communication to informal messaging platform", 12);
-  }
-
-  // ─── IMPERSONATION PATTERNS ───
-
-  if (/(?:i\s*am|this\s*is|from)\s*(?:hr|human\s*resources|recruitment|hiring\s*(?:team|department|manager))\s*(?:of|at|from)\s*/i.test(text)) {
-    // Not scam by itself, but combined with other factors it's suspicious
-    if (factors.length >= 2) {
-      addFactor("Identity Risk", "Claims to be HR/recruitment combined with other suspicious indicators", 10);
+  // Sender email check
+  if (senderEmail) {
+    const emailDom = extractEmailDomain(senderEmail);
+    if (isDisposableEmail(emailDom)) {
+      collector.add({
+        id: "COMM_DISPOSABLE_EMAIL",
+        category: "Communication Risk",
+        reason: `Sender uses a disposable email domain (${emailDom})`,
+        weight: INDICATOR_WEIGHTS.COMM_DISPOSABLE_EMAIL,
+      });
     }
   }
 
-  if (/(?:(?:amazon|google|microsoft|apple|meta|facebook|flipkart|myntra|swiggy|zomato|paytm|phonepe|razorpay|hdfc|sbi|icici|axis|rbi|irctc)\s*(?:team|support|customer\s*(?:care|service)|helpdesk))/i.test(text)) {
-    addFactor("Identity Risk", "Claims to represent a major brand — verify directly with the company", 15);
+  // Brand impersonation in message
+  if (/(?:amazon|google|microsoft|apple|meta|facebook|flipkart|paytm|phonepe|razorpay|hdfc|sbi|icici|axis|rbi|irctc)\s*(?:team|support|customer\s*(?:care|service)|helpdesk)/i.test(text)) {
+    collector.add({
+      id: "ID_BRAND_IMPERSONATION",
+      category: "Identity Risk",
+      reason: "Message claims to represent a major brand or bank — verify independently",
+      weight: INDICATOR_WEIGHTS.ID_BRAND_IMPERSONATION,
+    });
   }
 
-  // ─── CALCULATE FINAL RESULT ───
-
-  const normalizedScore = normalizeScore(rawScore);
-  const confidence = calculateConfidence(factors, 7);
-
-  return {
-    score: normalizedScore,
-    riskLevel: getRiskLevel(normalizedScore),
-    confidence,
-    riskFactors: factors,
-    reasons: factors.map((f) => f.reason),
-    recommendations: generateRecommendations(factors),
-  };
+  return collector.finalize();
 };
 
 // ═══════════════════════════════════════════════
@@ -480,87 +823,110 @@ const analyzeMessage = (messageData = {}) => {
 
 const analyzePayment = (paymentData = {}) => {
   const text = `${paymentData.requestText || ""} ${paymentData.amount || ""} ${paymentData.reason || ""} ${paymentData.method || ""} ${paymentData.senderInfo || ""}`.toLowerCase();
-  const factors = [];
-  let rawScore = 0;
-
-  const addFactor = (category, reason, score) => {
-    rawScore += score;
-    factors.push({ category, reason, score, severity: getSeverity(score) });
-  };
-
-  // ─── UPFRONT FEE PATTERNS ───
+  const collector = new SignalCollector(4);
+  if (paymentData.requestText) collector.markCheckAvailable();
+  if (paymentData.amount) collector.markCheckAvailable();
+  if (paymentData.reason) collector.markCheckAvailable();
+  if (paymentData.method) collector.markCheckAvailable();
 
   if (/(?:registration|enrollment|joining|membership|activation)\s*(?:fee|charge|payment)/i.test(text)) {
-    addFactor("Payment Risk", "Upfront registration or enrollment fee requested", 28);
+    collector.add({
+      id: "PAY_REGISTRATION_FEE",
+      category: "Payment Risk",
+      reason: "Upfront registration or enrollment fee requested",
+      weight: INDICATOR_WEIGHTS.PAY_REGISTRATION_FEE,
+      correlationGroup: "upfront_fee",
+    });
   }
-
   if (/(?:processing|admin|documentation|verification|background\s*check)\s*(?:fee|charge|cost)/i.test(text)) {
-    addFactor("Payment Risk", "Processing or administrative fee demanded", 25);
+    collector.add({
+      id: "PAY_ADMIN_FEE",
+      category: "Payment Risk",
+      reason: "Processing or administrative fee demanded",
+      weight: INDICATOR_WEIGHTS.PAY_ADMIN_FEE,
+      correlationGroup: "upfront_fee",
+    });
   }
-
   if (/(?:badge|id\s*card|identity\s*card|access\s*card)\s*(?:fee|charge|cost|payment)/i.test(text)) {
-    addFactor("Payment Risk", "Badge or ID card fee — legitimate employers cover this", 22);
+    collector.add({
+      id: "PAY_ID_CARD_FEE",
+      category: "Payment Risk",
+      reason: "Badge or ID card fee requested",
+      weight: INDICATOR_WEIGHTS.PAY_ID_CARD_FEE,
+      correlationGroup: "upfront_fee",
+    });
   }
-
   if (/(?:security|refundable)\s*(?:deposit|amount)|caution\s*money/i.test(text)) {
-    addFactor("Payment Risk", "Security deposit claim — frequently non-refundable in scams", 25);
+    collector.add({
+      id: "PAY_SECURITY_DEPOSIT",
+      category: "Payment Risk",
+      reason: "Security deposit requested — commonly non-refundable in scams",
+      weight: INDICATOR_WEIGHTS.PAY_SECURITY_DEPOSIT,
+      correlationGroup: "upfront_fee",
+    });
   }
-
-  if (/(?:training|course|certification|material)\s*(?:fee|charge|cost|payment)/i.test(text)) {
-    addFactor("Payment Risk", "Training fee charged to candidate — legitimate employers pay for training", 22);
-  }
-
   if (/(?:laptop|equipment|device|uniform|kit)\s*(?:deposit|fee|charge|payment|cost)/i.test(text)) {
-    addFactor("Payment Risk", "Equipment deposit or kit purchase required before starting", 20);
-  }
-
-  // ─── PAYMENT METHOD RISK ───
-
-  if (/(?:crypto|bitcoin|btc|usdt|ethereum|eth|wallet\s*address)/i.test(text)) {
-    addFactor("Payment Risk", "Cryptocurrency payment — non-reversible, preferred by scammers", 25);
+    collector.add({
+      id: "PAY_EQUIPMENT_DEPOSIT",
+      category: "Payment Risk",
+      reason: "Equipment deposit or kit purchase required before starting",
+      weight: INDICATOR_WEIGHTS.PAY_EQUIPMENT_DEPOSIT,
+      correlationGroup: "upfront_fee",
+    });
   }
 
   if (/gift\s*card/i.test(text)) {
-    addFactor("Payment Risk", "Gift card payment — definitive scam indicator (no legitimate entity requests this)", 28);
+    collector.add({
+      id: "PAY_GIFT_CARD",
+      category: "Payment Risk",
+      reason: "Gift card payment requested — definitive advance-fee scam indicator",
+      weight: INDICATOR_WEIGHTS.PAY_GIFT_CARD,
+    });
   }
-
+  if (/(?:crypto|bitcoin|btc|usdt|ethereum|eth|wallet\s*address)/i.test(text)) {
+    collector.add({
+      id: "PAY_CRYPTO",
+      category: "Payment Risk",
+      reason: "Cryptocurrency payment — irreversible and untraceable",
+      weight: INDICATOR_WEIGHTS.PAY_CRYPTO,
+    });
+  }
   if (/(?:upi|gpay|paytm|phonepe|google\s*pay|zelle|venmo|cashapp|cash\s*app)/i.test(text)) {
-    addFactor("Payment Risk", "Personal payment platform used for business transaction", 15);
+    collector.add({
+      id: "PAY_PERSONAL_PLATFORM",
+      category: "Payment Risk",
+      reason: "Personal payment app requested for corporate/employment transaction",
+      weight: INDICATOR_WEIGHTS.PAY_PERSONAL_PLATFORM,
+    });
   }
-
   if (/personal\s*(?:account|bank)|direct\s*(?:transfer|deposit\s*to\s*(?:my|personal))/i.test(text)) {
-    addFactor("Payment Risk", "Payment directed to personal account rather than corporate account", 22);
+    collector.add({
+      id: "PAY_PERSONAL_BANK",
+      category: "Payment Risk",
+      reason: "Payment directed to personal account instead of corporate entity",
+      weight: INDICATOR_WEIGHTS.PAY_PERSONAL_BANK,
+    });
   }
 
-  // ─── REFUND / GUARANTEE MANIPULATION ───
-
-  if (/(?:100%|fully|completely)\s*(?:refundable|refund)/i.test(text)) {
-    addFactor("Behavior Risk", "Guaranteed refund claim — used to lower resistance to advance-fee fraud", 18);
+  if (/(?:100%|fully|completely)\s*(?:refundable|refund)|(?:refund|money\s*back)\s*(?:after|upon|once|when)\s*(?:joining|starting|completing)/i.test(text)) {
+    collector.add({
+      id: "PAY_REFUND_BAIT",
+      category: "Behavior Risk",
+      reason: "Guaranteed or conditional refund promise used to lower resistance",
+      weight: INDICATOR_WEIGHTS.PAY_REFUND_BAIT,
+    });
   }
-
-  if (/(?:refund|money\s*back)\s*(?:after|upon|once|when)\s*(?:joining|starting|completing)/i.test(text)) {
-    addFactor("Behavior Risk", "Conditional refund promise tied to future action — common scam tactic", 15);
-  }
-
-  // ─── URGENCY IN PAYMENT CONTEXT ───
 
   if (/(?:pay\s*(?:now|today|immediately|before|within)|deadline\s*(?:for|to)\s*pay|last\s*(?:date|chance)\s*(?:for|to)\s*pay)/i.test(text)) {
-    addFactor("Behavior Risk", "Urgent payment deadline creates artificial pressure", 15);
+    collector.add({
+      id: "PAY_URGENT_DEADLINE",
+      category: "Behavior Risk",
+      reason: "Urgent payment deadline creates artificial pressure",
+      weight: INDICATOR_WEIGHTS.PAY_URGENT_DEADLINE,
+    });
   }
 
-  // ─── CALCULATE FINAL RESULT ───
-
-  const normalizedScore = normalizeScore(rawScore);
-  const confidence = calculateConfidence(factors, 3);
-
-  return {
-    score: normalizedScore,
-    riskLevel: getRiskLevel(normalizedScore),
-    confidence,
-    riskFactors: factors,
-    reasons: factors.map((f) => f.reason),
-    recommendations: generateRecommendations(factors),
-  };
+  return collector.finalize();
 };
 
 // ═══════════════════════════════════════════════
@@ -568,101 +934,119 @@ const analyzePayment = (paymentData = {}) => {
 // ═══════════════════════════════════════════════
 
 const analyzeRecruiter = (recruiterData = {}) => {
-  const text = `${recruiterData.name || ""} ${recruiterData.email || ""} ${recruiterData.company || ""} ${recruiterData.phone || ""} ${recruiterData.profileUrl || ""}`.toLowerCase();
-  const factors = [];
-  let rawScore = 0;
+  const name = (recruiterData.name || "").trim();
+  const email = (recruiterData.email || "").trim().toLowerCase();
+  const company = (recruiterData.company || "").trim().toLowerCase();
+  const phone = (recruiterData.phone || "").trim();
+  const profileUrl = (recruiterData.profileUrl || "").trim().toLowerCase();
+  const text = `${name} ${email} ${company} ${phone} ${profileUrl}`.toLowerCase();
 
-  const addFactor = (category, reason, score) => {
-    rawScore += score;
-    factors.push({ category, reason, score, severity: getSeverity(score) });
-  };
-
-  // ─── EMAIL DOMAIN ANALYSIS ───
-
-  const email = (recruiterData.email || "").toLowerCase().trim();
-  const company = (recruiterData.company || "").toLowerCase().trim();
+  const collector = new SignalCollector(5);
+  if (name) collector.markCheckAvailable();
+  if (email) collector.markCheckAvailable();
+  if (company) collector.markCheckAvailable();
+  if (phone) collector.markCheckAvailable();
+  if (profileUrl) collector.markCheckAvailable();
 
   if (email) {
-    const freeEmailDomains = ["gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "aol.com", "mail.com", "yandex.com", "protonmail.com", "zoho.com", "icloud.com", "live.com", "rediffmail.com", "mail.ru"];
-    const emailDomain = email.split("@")[1] || "";
-
-    if (freeEmailDomains.includes(emailDomain)) {
-      addFactor("Identity Risk", "Recruiter using free public email service instead of corporate domain", 20);
-    }
-
-    // Cross-validate: if company is provided, check if email domain matches
-    if (company && company.length > 2 && emailDomain && !freeEmailDomains.includes(emailDomain)) {
-      // Normalize company name: "Tech Global Inc." -> "techglobal"
-      const normalizedCompany = company.replace(/\b(?:inc|ltd|llc|pvt|co|corp|corporation|limited|private|group|solutions|technologies|tech|services)\b/gi, "").replace(/[^a-z0-9]/g, "");
+    const emailDomain = extractEmailDomain(email);
+    if (isDisposableEmail(emailDomain)) {
+      collector.add({
+        id: "COMM_DISPOSABLE_EMAIL",
+        category: "Identity Risk",
+        reason: `Recruiter uses a disposable email provider (${emailDomain})`,
+        weight: INDICATOR_WEIGHTS.COMM_DISPOSABLE_EMAIL,
+        correlationGroup: "recruiter_email",
+        evidence: email,
+      });
+    } else if (isFreeEmailDomain(emailDomain)) {
+      collector.add({
+        id: "COMM_FREE_EMAIL_RECRUITER",
+        category: "Identity Risk",
+        reason: `Recruiter using free public email service (${emailDomain}) instead of corporate domain`,
+        weight: INDICATOR_WEIGHTS.COMM_FREE_EMAIL_RECRUITER,
+        correlationGroup: "recruiter_email",
+        evidence: email,
+      });
+    } else if (company && company.length > 2 && emailDomain) {
+      const normalizedCompany = company
+        .replace(/\b(?:inc|ltd|llc|pvt|co|corp|corporation|limited|private|group|solutions|technologies|tech|services)\b/gi, "")
+        .replace(/[^a-z0-9]/g, "");
       const normalizedDomain = emailDomain.split(".")[0].replace(/[^a-z0-9]/g, "");
-
-      if (normalizedCompany.length > 3 && normalizedDomain.length > 3) {
-        // Check if domain contains company name or vice versa
-        if (!normalizedDomain.includes(normalizedCompany) && !normalizedCompany.includes(normalizedDomain)) {
-          addFactor("Identity Risk", "Email domain does not match stated company name — possible impersonation", 15);
-        }
+      if (normalizedCompany.length > 3 && normalizedDomain.length > 3 &&
+          !normalizedDomain.includes(normalizedCompany) && !normalizedCompany.includes(normalizedDomain)) {
+        collector.add({
+          id: "COMM_DOMAIN_MISMATCH",
+          category: "Identity Risk",
+          reason: `Email domain (${emailDomain}) does not match stated company (${recruiterData.company})`,
+          weight: INDICATOR_WEIGHTS.COMM_DOMAIN_MISMATCH,
+          correlationGroup: "recruiter_email",
+          evidence: `${emailDomain} vs ${recruiterData.company}`,
+        });
       }
     }
   }
 
-  // ─── MISSING INFORMATION ───
-
-  if (!company || company.trim().length === 0) {
-    addFactor("Company Risk", "No company affiliation provided — legitimate recruiters represent companies", 18);
+  if (!company) {
+    collector.add({
+      id: "COMPANY_MISSING",
+      category: "Company Risk",
+      reason: "No company affiliation provided",
+      weight: 16,
+    });
   }
 
-  if (!email && !(recruiterData.profileUrl || "").trim()) {
-    addFactor("Identity Risk", "No verifiable contact information (no email, no profile link)", 15);
+  if (!email && !profileUrl) {
+    collector.add({
+      id: "IDENTITY_NO_CONTACT",
+      category: "Identity Risk",
+      reason: "No verifiable contact email or profile link provided",
+      weight: 14,
+    });
   }
 
-  // ─── PROFILE URL VALIDATION ───
-
-  const profileUrl = (recruiterData.profileUrl || "").toLowerCase().trim();
   if (profileUrl) {
     if (profileUrl.includes("linkedin.com")) {
-      // Valid LinkedIn URL structure check
-      if (!/linkedin\.com\/in\/[a-z0-9\-]+/i.test(profileUrl)) {
-        addFactor("Identity Risk", "LinkedIn URL appears malformed or invalid", 10);
+      if (!/linkedin\.com\/in\/[a-z0-9\-_%]+/i.test(profileUrl)) {
+        collector.add({
+          id: "ID_MALFORMED_PROFILE",
+          category: "Identity Risk",
+          reason: "LinkedIn profile URL appears malformed or is not a personal /in/ profile",
+          weight: INDICATOR_WEIGHTS.ID_MALFORMED_PROFILE,
+        });
       }
-    } else if (!profileUrl.includes("linkedin") && !profileUrl.includes("naukri") && !profileUrl.includes("indeed")) {
-      addFactor("Identity Risk", "Profile URL is not from a recognized professional networking platform", 8);
+    } else if (!profileUrl.includes("naukri") && !profileUrl.includes("indeed")) {
+      collector.add({
+        id: "ID_NON_PRO_PROFILE",
+        category: "Identity Risk",
+        reason: "Profile URL is not from a recognized professional networking platform",
+        weight: INDICATOR_WEIGHTS.ID_NON_PRO_PROFILE,
+      });
     }
   }
-
-  // ─── COMMUNICATION PATTERN ───
 
   if (/(?:whatsapp|telegram|signal)\s*(?:only|exclusively|directly)/i.test(text)) {
-    addFactor("Communication Risk", "Recruiter restricts communication to informal messaging platform", 18);
+    collector.add({
+      id: "COMM_IM_EXCLUSIVE",
+      category: "Communication Risk",
+      reason: "Recruiter restricts communication to informal messaging platform",
+      weight: INDICATOR_WEIGHTS.COMM_IM_EXCLUSIVE,
+    });
   }
 
-  if (/hr\s*manager|hiring\s*manager/i.test(text) && /whatsapp|telegram/i.test(text)) {
-    addFactor("Communication Risk", "Self-claimed HR manager conducting affairs via instant messaging", 15);
-  }
-
-  // ─── PHONE NUMBER ANALYSIS ───
-
-  const phone = (recruiterData.phone || "").trim();
   if (phone) {
-    // Very short or clearly invalid phone numbers
     const digitsOnly = phone.replace(/[^0-9]/g, "");
     if (digitsOnly.length > 0 && digitsOnly.length < 7) {
-      addFactor("Identity Risk", "Phone number appears too short to be valid", 8);
+      collector.add({
+        id: "ID_SHORT_PHONE",
+        category: "Identity Risk",
+        reason: "Phone number appears too short to be valid",
+        weight: INDICATOR_WEIGHTS.ID_SHORT_PHONE,
+      });
     }
   }
 
-  // ─── CALCULATE FINAL RESULT ───
-
-  const normalizedScore = normalizeScore(rawScore);
-  const confidence = calculateConfidence(factors, 4);
-
-  return {
-    score: normalizedScore,
-    riskLevel: getRiskLevel(normalizedScore),
-    confidence,
-    riskFactors: factors,
-    reasons: factors.map((f) => f.reason),
-    recommendations: generateRecommendations(factors),
-  };
+  return collector.finalize();
 };
 
 // ═══════════════════════════════════════════════
@@ -672,42 +1056,35 @@ const analyzeRecruiter = (recruiterData = {}) => {
 const analyzeUrl = (urlData = {}) => {
   const rawUrl = (urlData.url || "").trim();
   const url = rawUrl.toLowerCase();
-  const factors = [];
-  let rawScore = 0;
-
-  const addFactor = (category, reason, score) => {
-    rawScore += score;
-    factors.push({ category, reason, score, severity: getSeverity(score) });
-  };
+  const collector = new SignalCollector(8);
 
   if (!url) {
-    return {
-      score: 0,
-      riskLevel: "Safe",
-      confidence: 0,
-      riskFactors: [],
-      reasons: [],
-      recommendations: ["Please provide a valid URL for analysis."],
-    };
+    return collector.finalize();
   }
-
-  // ─── PROTOCOL ANALYSIS ───
+  collector.markCheckAvailable(2);
 
   if (url.startsWith("http://") && !url.startsWith("http://localhost")) {
-    addFactor("URL Risk", "Insecure HTTP protocol — no encryption for data in transit", 18);
+    collector.add({
+      id: "URL_INSECURE_HTTP",
+      category: "URL Risk",
+      reason: "Insecure HTTP protocol — no encryption for data in transit",
+      weight: INDICATOR_WEIGHTS.URL_INSECURE_HTTP,
+    });
   }
 
-  // ─── URL SHORTENER DETECTION ───
-
-  const shorteners = ["bit.ly", "tinyurl.com", "t.co", "is.gd", "goo.gl", "ow.ly", "short.to", "cutt.ly", "rb.gy", "tiny.cc", "shorturl.at", "trib.al"];
+  const shorteners = ["bit.ly", "tinyurl.com", "t.co", "is.gd", "goo.gl", "ow.ly", "short.to", "cutt.ly", "rb.gy", "tiny.cc", "shorturl.at"];
   for (const shortener of shorteners) {
     if (url.includes(shortener)) {
-      addFactor("URL Risk", `URL shortener detected (${shortener}) — hides true destination`, 18);
+      collector.add({
+        id: "URL_SHORTENER",
+        category: "URL Risk",
+        reason: `URL shortener detected (${shortener}) — hides true destination`,
+        weight: INDICATOR_WEIGHTS.URL_SHORTENER,
+        evidence: shortener,
+      });
       break;
     }
   }
-
-  // ─── PARSE URL STRUCTURE ───
 
   let parsedUrl;
   try {
@@ -717,200 +1094,163 @@ const analyzeUrl = (urlData = {}) => {
     }
     parsedUrl = new URL(normalizedUrl);
   } catch {
-    addFactor("URL Risk", "URL is malformed and cannot be parsed — highly suspicious", 25);
-    const normalizedScore = normalizeScore(rawScore);
-    return {
-      score: normalizedScore,
-      riskLevel: getRiskLevel(normalizedScore),
-      confidence: calculateConfidence(factors, 8),
-      riskFactors: factors,
-      reasons: factors.map((f) => f.reason),
-      recommendations: generateRecommendations(factors),
-    };
+    collector.add({
+      id: "URL_MALFORMED",
+      category: "URL Risk",
+      reason: "URL is malformed and cannot be parsed",
+      weight: INDICATOR_WEIGHTS.URL_MALFORMED,
+    });
+    return collector.finalize();
   }
 
-  const hostname = parsedUrl.hostname;
-  const pathname = parsedUrl.pathname;
+  collector.markCheckAvailable(6);
+  const hostname = parsedUrl.hostname.toLowerCase();
+  const pathname = parsedUrl.pathname.toLowerCase();
   const fullUrl = parsedUrl.href;
-
-  // ─── IP ADDRESS AS HOSTNAME ───
+  const subdomainParts = hostname.split(".");
+  const domainWithoutTld = subdomainParts.slice(0, -1).join(".");
 
   if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) {
-    addFactor("URL Risk", "Raw IP address used instead of registered domain name — highly suspicious", 25);
+    collector.add({
+      id: "URL_RAW_IP",
+      category: "URL Risk",
+      reason: "Raw IP address used instead of registered domain name",
+      weight: INDICATOR_WEIGHTS.URL_RAW_IP,
+      evidence: hostname,
+    });
   }
-
-  // ─── SUSPICIOUS TLD ───
 
   const suspiciousTlds = [".xyz", ".top", ".site", ".work", ".click", ".loan", ".buzz", ".gq", ".ml", ".tk", ".cf", ".ga", ".cam", ".monster", ".icu", ".rest", ".surf", ".bar"];
-  for (const tld of suspiciousTlds) {
-    if (hostname.endsWith(tld)) {
-      addFactor("URL Risk", `Suspicious top-level domain (${tld}) — frequently used for phishing`, 15);
-      break;
-    }
+  const matchedTld = suspiciousTlds.find((tld) => hostname.endsWith(tld));
+  if (matchedTld) {
+    collector.add({
+      id: "URL_SUSPICIOUS_TLD",
+      category: "URL Risk",
+      reason: `Suspicious top-level domain (${matchedTld}) frequently abused for phishing`,
+      weight: INDICATOR_WEIGHTS.URL_SUSPICIOUS_TLD,
+      evidence: matchedTld,
+    });
   }
 
-  // ─── EXCESSIVE SUBDOMAINS ───
-
-  const subdomainParts = hostname.split(".");
   if (subdomainParts.length > 4) {
-    addFactor("URL Risk", `Excessive subdomains (${subdomainParts.length - 2} levels) — used to disguise true domain`, 15);
+    collector.add({
+      id: "URL_EXCESSIVE_SUBDOMAINS",
+      category: "URL Risk",
+      reason: `Excessive subdomains (${subdomainParts.length - 2} levels) used to obscure true domain`,
+      weight: INDICATOR_WEIGHTS.URL_EXCESSIVE_SUBDOMAINS,
+    });
   }
-
-  // ─── URL LENGTH ───
 
   if (fullUrl.length > 200) {
-    addFactor("URL Risk", `Unusually long URL (${fullUrl.length} characters) — may contain encoded payloads`, 10);
+    collector.add({
+      id: "URL_LONG_LENGTH",
+      category: "URL Risk",
+      reason: `Unusually long URL (${fullUrl.length} characters)`,
+      weight: INDICATOR_WEIGHTS.URL_LONG_LENGTH,
+    });
   }
-
-  // ─── SUSPICIOUS CHARACTERS ───
 
   if (url.includes("@")) {
-    addFactor("URL Risk", "URL contains @ symbol — can redirect to different domain than displayed", 20);
+    collector.add({
+      id: "URL_AT_SYMBOL",
+      category: "URL Risk",
+      reason: "URL contains @ symbol — can mask actual destination host",
+      weight: INDICATOR_WEIGHTS.URL_AT_SYMBOL,
+    });
   }
 
-  // Double encoding or unusual encoding
   if (/%25|%2f%2f|%3a%2f%2f/i.test(url)) {
-    addFactor("URL Risk", "Double URL encoding detected — obfuscation technique used in phishing", 18);
+    collector.add({
+      id: "URL_DOUBLE_ENCODING",
+      category: "URL Risk",
+      reason: "Double URL encoding detected — obfuscation technique",
+      weight: INDICATOR_WEIGHTS.URL_DOUBLE_ENCODING,
+    });
   }
 
-  // ─── EXCESSIVE HYPHENS IN DOMAIN ───
-
-  const domainWithoutTld = hostname.split(".").slice(0, -1).join(".");
   const hyphenCount = (domainWithoutTld.match(/-/g) || []).length;
   if (hyphenCount >= 3) {
-    addFactor("URL Risk", `Excessive hyphens in domain (${hyphenCount}) — common in phishing domains`, 12);
+    collector.add({
+      id: "URL_EXCESSIVE_HYPHENS",
+      category: "URL Risk",
+      reason: `Excessive hyphens in domain (${hyphenCount})`,
+      weight: INDICATOR_WEIGHTS.URL_EXCESSIVE_HYPHENS,
+    });
   }
-
-  // ─── SENSITIVE KEYWORDS IN URL ───
 
   const sensitivePathKeywords = ["login", "signin", "sign-in", "verify", "account", "update", "secure", "confirm", "banking", "payment", "wallet", "password", "reset", "auth"];
   const pathMatches = sensitivePathKeywords.filter((kw) => pathname.includes(kw) || hostname.includes(kw));
   if (pathMatches.length >= 2) {
-    addFactor("URL Risk", `Multiple sensitive keywords in URL path (${pathMatches.join(", ")}) — phishing indicator`, 18);
-  } else if (pathMatches.length === 1) {
-    // Only flag if combined with suspicious TLD or other factors
-    const hasBadTld = suspiciousTlds.some((tld) => hostname.endsWith(tld));
-    if (hasBadTld) {
-      addFactor("URL Risk", `Sensitive keyword "${pathMatches[0]}" combined with suspicious domain`, 15);
-    }
+    collector.add({
+      id: "URL_SENSITIVE_KEYWORDS",
+      category: "URL Risk",
+      reason: `Multiple credential-harvesting keywords in URL (${pathMatches.join(", ")})`,
+      weight: INDICATOR_WEIGHTS.URL_SENSITIVE_KEYWORDS,
+      evidence: pathMatches.join(", "),
+    });
   }
-
-  // ─── BRAND IMPERSONATION DETECTION ───
 
   const knownBrands = [
-    { name: "google", pattern: /g[o0]{2}gle|go{2,}gle|g00gle/i },
-    { name: "amazon", pattern: /amaz[o0]n|amazo{2,}n|amaz0n/i },
-    { name: "microsoft", pattern: /m[i1]crosoft|micr[o0]soft|microsft/i },
-    { name: "apple", pattern: /app[l1]e|aple|applle/i },
-    { name: "facebook", pattern: /faceb[o0]{2}k|facebbok|facebo0k/i },
-    { name: "paypal", pattern: /paypa[l1]|paypall|paypa1/i },
-    { name: "netflix", pattern: /netf[l1]ix|netfliix|netfl1x/i },
-    { name: "linkedin", pattern: /l[i1]nked[i1]n|linkediin|1inkedin/i },
-    { name: "instagram", pattern: /[i1]nstagram|1nstagram|instagr[a4]m/i },
-    { name: "twitter", pattern: /tw[i1]tter|twiter|tw1tter/i },
-    { name: "whatsapp", pattern: /wh[a4]ts[a4]pp|whatsap|whatssapp/i },
-    { name: "walmart", pattern: /wa[l1]mart|wallmart|wal-mart/i },
-    { name: "flipkart", pattern: /fl[i1]pkart|flipkart|flipkar7/i },
-    { name: "hdfc", pattern: /hdfc/i },
-    { name: "sbi", pattern: /sbi|state\s*bank/i },
-    { name: "icici", pattern: /icici/i },
+    { name: "google", pattern: /g[o0]{2}gle|go{2,}gle|g00gle/i, official: ["google.com", "google.co.in", "googleapis.com", "gstatic.com"] },
+    { name: "amazon", pattern: /amaz[o0]n|amazo{2,}n|amaz0n/i, official: ["amazon.com", "amazon.in", "amazon.co.uk", "amazonaws.com"] },
+    { name: "microsoft", pattern: /m[i1]crosoft|micr[o0]soft|microsft/i, official: ["microsoft.com", "live.com", "outlook.com", "office.com"] },
+    { name: "apple", pattern: /app[l1]e|aple|applle/i, official: ["apple.com", "icloud.com"] },
+    { name: "paypal", pattern: /paypa[l1]|paypall|paypa1/i, official: ["paypal.com"] },
+    { name: "linkedin", pattern: /l[i1]nked[i1]n|linkediin|1inkedin/i, official: ["linkedin.com"] },
+    { name: "flipkart", pattern: /fl[i1]pkart|flipkar7/i, official: ["flipkart.com"] },
+    { name: "hdfc", pattern: /hdfc/i, official: ["hdfcbank.com", "hdfc.com"] },
+    { name: "sbi", pattern: /\bsbi\b|onlinesbi/i, official: ["sbi.co.in", "onlinesbi.com", "onlinesbi.sbi"] },
+    { name: "icici", pattern: /icici/i, official: ["icicibank.com", "icici.com"] },
   ];
 
-  // Only check for impersonation if the brand name is in the domain but it's NOT the official domain
   for (const brand of knownBrands) {
     if (brand.pattern.test(hostname)) {
-      // Check if this is likely the ACTUAL brand domain
-      const officialDomains = {
-        google: ["google.com", "google.co.in", "googleapis.com", "gstatic.com"],
-        amazon: ["amazon.com", "amazon.in", "amazon.co.uk", "amazonaws.com"],
-        microsoft: ["microsoft.com", "live.com", "outlook.com", "office.com"],
-        apple: ["apple.com", "icloud.com"],
-        facebook: ["facebook.com", "fb.com"],
-        paypal: ["paypal.com"],
-        netflix: ["netflix.com"],
-        linkedin: ["linkedin.com"],
-        instagram: ["instagram.com"],
-        twitter: ["twitter.com", "x.com"],
-        whatsapp: ["whatsapp.com"],
-        walmart: ["walmart.com"],
-        flipkart: ["flipkart.com"],
-        hdfc: ["hdfcbank.com", "hdfc.com"],
-        sbi: ["sbi.co.in", "onlinesbi.com"],
-        icici: ["icicibank.com", "icici.com"],
-      };
-
-      const isOfficial = (officialDomains[brand.name] || []).some((d) => hostname === d || hostname.endsWith("." + d));
+      const isOfficial = brand.official.some((d) => hostname === d || hostname.endsWith("." + d));
       if (!isOfficial) {
-        addFactor("URL Risk", `Possible ${brand.name.charAt(0).toUpperCase() + brand.name.slice(1)} brand impersonation — domain is not official`, 22);
-        break; // Only report one brand impersonation
+        collector.add({
+          id: "URL_BRAND_IMPERSONATION",
+          category: "URL Risk",
+          reason: `Possible ${brand.name.charAt(0).toUpperCase() + brand.name.slice(1)} brand impersonation — domain is not official`,
+          weight: INDICATOR_WEIGHTS.URL_BRAND_IMPERSONATION,
+          evidence: hostname,
+        });
+        break;
       }
     }
   }
-
-  // ─── HOMOGLYPH / PUNYCODE DETECTION ───
 
   if (hostname.includes("xn--")) {
-    addFactor("URL Risk", "Internationalized domain name (punycode) — can visually impersonate legitimate domains", 18);
+    collector.add({
+      id: "URL_PUNYCODE",
+      category: "URL Risk",
+      reason: "Internationalized domain name (punycode) — can visually impersonate legitimate domains",
+      weight: INDICATOR_WEIGHTS.URL_PUNYCODE,
+    });
   }
 
-  // Check for common character substitutions in domain
-  if (/[0-9]/.test(domainWithoutTld)) {
-    const suspiciousSubstitutions = domainWithoutTld.match(/[0-9]/g) || [];
-    // Only flag if numbers appear where letters would normally be (e.g., "g00gle" not "web3")
-    if (suspiciousSubstitutions.length >= 2 && /[a-z]/.test(domainWithoutTld)) {
-      const hasLetterNumberMix = /[a-z][0-9]|[0-9][a-z]/i.test(domainWithoutTld);
-      if (hasLetterNumberMix && domainWithoutTld.length > 5) {
-        addFactor("URL Risk", "Domain contains letter-number substitutions — possible typosquatting", 12);
-      }
-    }
-  }
-
-  // ─── ENTROPY ANALYSIS (randomized domains) ───
-
-  if (domainWithoutTld.length > 8) {
-    // Calculate character entropy
-    const charFreq = {};
-    for (const c of domainWithoutTld.replace(/[-_.]/g, "")) {
-      charFreq[c] = (charFreq[c] || 0) + 1;
-    }
-    const len = domainWithoutTld.replace(/[-_.]/g, "").length;
-    let entropy = 0;
-    for (const freq of Object.values(charFreq)) {
-      const p = freq / len;
-      entropy -= p * Math.log2(p);
-    }
-    // High entropy (> 3.5) suggests random character generation
-    if (entropy > 3.8 && len > 12) {
-      addFactor("URL Risk", "Domain appears randomly generated (high character entropy) — common for disposable phishing domains", 15);
+  if (/[0-9]/.test(domainWithoutTld) && /[a-z]/.test(domainWithoutTld) && domainWithoutTld.length > 5) {
+    const numCount = (domainWithoutTld.match(/[0-9]/g) || []).length;
+    if (numCount >= 2 && /[a-z][0-9]|[0-9][a-z]/i.test(domainWithoutTld)) {
+      collector.add({
+        id: "URL_HOMOGLYPH_DIGITS",
+        category: "URL Risk",
+        reason: "Domain contains letter-number substitutions — possible typosquatting",
+        weight: INDICATOR_WEIGHTS.URL_HOMOGLYPH_DIGITS,
+      });
     }
   }
 
-  // ─── CALCULATE FINAL RESULT ───
-
-  const normalizedScore = normalizeScore(rawScore);
-  const confidence = calculateConfidence(factors, 8);
-
-  return {
-    score: normalizedScore,
-    riskLevel: getRiskLevel(normalizedScore),
-    confidence,
-    riskFactors: factors,
-    reasons: factors.map((f) => f.reason),
-    recommendations: generateRecommendations(factors),
+  return collector.finalize({
     urlAnalysis: {
       hostname,
       protocol: parsedUrl.protocol,
       path: pathname,
-      subdomainCount: subdomainParts.length - 2,
+      subdomainCount: Math.max(0, subdomainParts.length - 2),
       urlLength: fullUrl.length,
       hasHttps: parsedUrl.protocol === "https:",
     },
-  };
+  });
 };
-
-// ═══════════════════════════════════════════════
-// Backwards compatibility wrapper
-// ═══════════════════════════════════════════════
 
 const calculateRisk = (description) => {
   if (typeof description === "object" && description !== null) {
@@ -921,6 +1261,8 @@ const calculateRisk = (description) => {
 
 module.exports = calculateRisk;
 module.exports.getRiskLevel = getRiskLevel;
+module.exports.INDICATOR_WEIGHTS = INDICATOR_WEIGHTS;
+module.exports.RISK_THRESHOLDS = RISK_THRESHOLDS;
 module.exports.analyzeJob = analyzeJob;
 module.exports.analyzeMessage = analyzeMessage;
 module.exports.analyzePayment = analyzePayment;

@@ -1,136 +1,85 @@
 /**
- * ScamShield AI Service V2
- * Gemini AI integration for both during-detection analysis and post-hoc explanation
+ * ScamShield AI Service V3
+ * Gemini AI integration for structured text analysis and grounded natural-language explanations.
  *
- * Functions:
- * - analyzeWithAI(): Deep text analysis during detection (returns structured JSON)
- * - generateExplanation(): Post-hoc explanation of results (returns text)
- * - chatResponse(): Interactive chat assistant (returns text)
+ * Rules:
+ * - Deterministic detection & external threat intel always run independently.
+ * - AI must never invent threat intelligence findings or override a confirmed external malicious URL match.
+ * - Graceful fallback when GEMINI_API_KEY is not configured or API fails.
  */
 
 const { GoogleGenerativeAI } = require("@google/generative-ai");
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+const getGenAI = () => {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key || key === "your_gemini_api_key_here") return null;
+  return new GoogleGenerativeAI(key);
+};
 
 // ═══════════════════════════════════════════════
 // AI Deep Analysis (During Detection)
 // ═══════════════════════════════════════════════
 
-/**
- * Analyze text content with Gemini AI during the detection phase.
- * Returns structured indicators that are merged with rule-based analysis.
- *
- * @param {string} text - The text to analyze
- * @param {string} scanType - "job" | "message" | "payment" | "recruiter" | "url"
- * @returns {Object} Structured analysis with indicators and risk assessment
- */
 const analyzeWithAI = async (text, scanType) => {
-  if (!process.env.GEMINI_API_KEY) {
-    return { available: false, reason: "Gemini API key not configured" };
+  const genAI = getGenAI();
+  if (!genAI) {
+    return { available: false, reason: "GEMINI_API_KEY not configured" };
   }
 
   try {
     const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
 
     const typePrompts = {
-      job: `Analyze this job posting/description for scam indicators. Look for:
-- Unrealistic salary claims (compare to industry norms)
-- Vague or missing company details
-- Requests for money before employment
-- Requests for sensitive personal data (OTP, bank details, passwords)
-- Artificial urgency or pressure
-- MLM/pyramid scheme language
-- Poor grammar/formatting suggesting non-professional origin
-- Claims that seem too good to be true
-- Missing job requirements for senior roles
-- Suspicious contact methods`,
-
-      message: `Analyze this message for scam/phishing indicators. Look for:
-- Social engineering tactics (authority, fear, greed, urgency)
-- Phishing attempts (fake login, verify account)
-- Payment or money transfer requests
-- Requests for OTP, passwords, or personal information
-- Fake rewards, prizes, or lottery claims
-- Impersonation of known brands or organizations
-- Suspicious links
-- Emotional manipulation
-- Too-good-to-be-true offers`,
-
-      payment: `Analyze this payment request for fraud indicators. Look for:
-- Advance fee fraud patterns
-- Non-standard payment methods (crypto, gift cards)
-- Pressure to pay immediately
-- Fake refund promises
-- Requests to personal accounts rather than company accounts
-- Suspicious justifications for the payment
-- MLM or pyramid scheme patterns`,
-
-      recruiter: `Analyze this recruiter information for legitimacy. Look for:
-- Use of free email services for professional communication
-- Mismatch between claimed company and email domain
-- Missing verifiable professional presence
-- Suspicious communication patterns
-- Unverified claims of authority`,
-
-      url: `Analyze this URL for phishing/malware indicators. Look for:
-- Brand impersonation in the domain name
-- Typosquatting patterns
-- Suspicious domain structure
-- Indicators of credential harvesting
-- Known phishing patterns in URL structure`,
+      job: `Analyze this job posting for scam indicators (unrealistic salary, upfront fees, data theft, informal messaging, MLM, vague company info).`,
+      message: `Analyze this message for phishing/social engineering indicators (urgency, fear threats, fake prizes, credential/OTP harvesting, payment demands, brand impersonation).`,
+      payment: `Analyze this payment request for advance-fee fraud (registration/training/ID fees, gift cards, crypto, personal accounts, fake refund guarantees).`,
+      recruiter: `Analyze this recruiter profile for impersonation or fraud (free/disposable email, domain mismatch, informal messaging exclusivity).`,
+      url: `Analyze this URL for structural phishing/brand impersonation/typosquatting indicators. Do NOT claim external blacklist status unless evident from the URL itself.`,
     };
 
     const prompt = `You are a cybersecurity fraud analyst. ${typePrompts[scanType] || typePrompts.message}
 
 INPUT TEXT:
 """
-${text.substring(0, 3000)}
+${String(text || "").substring(0, 3000)}
 """
 
-Respond ONLY with valid JSON in this exact format (no markdown, no code blocks, no explanation outside JSON):
+Respond ONLY with valid JSON in this exact format (no markdown, no code blocks):
 {
-  "riskAssessment": "SAFE" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL",
+  "riskAssessment": "LOW" | "MODERATE" | "HIGH" | "CRITICAL",
   "riskScore": <number 0-100>,
   "indicators": [
     {
       "category": "<risk category>",
-      "finding": "<specific finding description>",
+      "finding": "<specific finding grounded in input text>",
       "severity": "Low" | "Medium" | "High" | "Critical"
     }
   ],
-  "summary": "<1-2 sentence analysis summary>"
+  "summary": "<1-2 sentence grounded summary>"
 }
 
 RULES:
-- riskScore must reflect the actual analysis — do not default to a middle value
-- Only include indicators you genuinely detect in the text
-- If the text appears legitimate, return a low score with few or no indicators
-- Be specific in findings — reference actual text content when possible
-- Category should be one of: "Payment Risk", "Content Risk", "Behavior Risk", "Communication Risk", "URL Risk", "Identity Risk", "Data Theft Risk", "Social Engineering", "Company Risk"`;
+- Only report indicators actually observed in the input text.
+- Never invent DNS, WHOIS, VirusTotal, or Safe Browsing results.
+- Category must be one of: "Payment Risk", "Content Risk", "Behavior Risk", "Communication Risk", "URL Risk", "Identity Risk", "Data Theft Risk", "Social Engineering", "Company Risk".`;
 
     const result = await model.generateContent(prompt);
     const response = await result.response;
     let responseText = response.text().trim();
-
-    // Strip markdown code blocks if present
     responseText = responseText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
 
     const parsed = JSON.parse(responseText);
-
-    // Validate response structure
     if (!parsed.riskAssessment || typeof parsed.riskScore !== "number" || !Array.isArray(parsed.indicators)) {
-      console.error("AI response missing required fields:", parsed);
       return { available: false, reason: "Invalid AI response structure" };
     }
 
-    // Clamp score to valid range
     parsed.riskScore = Math.max(0, Math.min(100, Math.round(parsed.riskScore)));
 
     return {
       available: true,
       riskAssessment: parsed.riskAssessment,
       riskScore: parsed.riskScore,
-      indicators: parsed.indicators.slice(0, 10), // Limit to 10 indicators
+      indicators: parsed.indicators.slice(0, 8),
       summary: parsed.summary || "",
     };
   } catch (error) {
@@ -140,55 +89,77 @@ RULES:
 };
 
 // ═══════════════════════════════════════════════
-// Post-Hoc Explanation Generator (existing, preserved)
+// Grounded Post-Hoc Explanation Generator
 // ═══════════════════════════════════════════════
 
-const generateExplanation = async (jobData, riskResult) => {
+const generateExplanation = async (scanContext, riskResult) => {
+  const reasons = riskResult.reasons || [];
+  const score = riskResult.score ?? 0;
+  const riskLevel = riskResult.riskLevel || "Low Risk";
+  const scanType = scanContext.scanType || "scan";
+
+  const fallbackExplanation = () => {
+    if (reasons.length === 0) {
+      return `This ${scanType} scan scored ${score}/100 (${riskLevel}) with no specific red flags detected in the provided input. Always verify the organization and contact details independently before sharing personal information.`;
+    }
+    return `This ${scanType} scan was rated ${riskLevel} (${score}/100) based on ${reasons.length} detected indicator(s): ${reasons.slice(0, 4).join("; ")}.`;
+  };
+
+  const genAI = getGenAI();
+  if (!genAI) {
+    return fallbackExplanation();
+  }
+
   try {
     const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+    const intelNote = riskResult.confirmedMalicious
+      ? "CRITICAL: External threat intelligence confirmed this URL/domain as malicious. Do NOT downplay or contradict this."
+      : "";
 
-    const prompt = `You are a job scam detection expert. Analyze this job posting and provide a clear, concise explanation (2-3 sentences) of why this job posting has been rated as "${riskResult.riskLevel}" with a risk score of ${riskResult.score}/100.
+    const prompt = `You are a cybersecurity analyst explaining a ${scanType} scan result to a non-technical user in 2-3 clear sentences.
 
-Job Title: ${jobData.title}
-Company: ${jobData.companyName}
-Description: ${jobData.description}
+Final Score: ${score}/100 (${riskLevel})
+Input Summary: ${String(scanContext.summary || "").substring(0, 800)}
+Detected Evidence: ${reasons.length > 0 ? reasons.join(" | ") : "None"}
+${intelNote}
 
-Detected Risk Factors: ${riskResult.reasons.length > 0 ? riskResult.reasons.join(", ") : "No specific red flags detected"}
-
-Provide a human-readable explanation that helps the user understand the risk assessment. Be direct and helpful. If the risk is low, reassure the user but suggest general caution. If the risk is high, clearly explain the danger signs. Do NOT use markdown formatting.`;
+Rules:
+- Ground your explanation strictly in the Detected Evidence above.
+- Do not invent any external checks or facts not listed.
+- Do NOT use markdown formatting (no asterisks, no bullet points). Plain text only.`;
 
     const result = await model.generateContent(prompt);
     const response = await result.response;
-    return response.text();
+    const text = response.text().trim();
+    return text || fallbackExplanation();
   } catch (error) {
-    console.error("AI Explanation Error:", error);
-    // Fallback: generate template-based explanation
-    if (riskResult.reasons.length === 0) {
-      return "This job posting appears to be legitimate. No common scam indicators were detected. However, always verify the company and job details independently before sharing personal information.";
-    }
-    return `This job posting has been flagged as ${riskResult.riskLevel} (score: ${riskResult.score}/100). The following concerns were identified: ${riskResult.reasons.join("; ")}. We recommend exercising caution and verifying the legitimacy of this opportunity through independent research.`;
+    console.error("AI Explanation Error:", error.message);
+    return fallbackExplanation();
   }
 };
 
 // ═══════════════════════════════════════════════
-// Chat Assistant (existing, preserved)
+// Security Assistant Chat
 // ═══════════════════════════════════════════════
 
 const chatResponse = async (userMessage) => {
+  const genAI = getGenAI();
+  if (!genAI) {
+    return "ScamShield AI Assistant is currently running in offline guidance mode because GEMINI_API_KEY is not configured. General safety tip: legitimate employers never ask for upfront registration fees, security deposits, or OTPs. Use the Scan page to run deterministic and threat-intelligence checks on any job, message, payment, recruiter, or URL.";
+  }
+
   try {
     const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
 
-    const prompt = `You are ScamShield AI, an expert assistant specializing in detecting multi-type scams including fake job postings, recruiter impersonation, payment requests, phishing messages, and suspicious URLs. You help users detect scams before they cost them, providing clear risk analysis and actionable safety recommendations.
+    const prompt = `You are ScamShield Security Assistant, helping users evaluate potential job scams, phishing messages, advance-fee payment requests, fake recruiters, and suspicious URLs.
 
-IMPORTANT RULES:
-- Keep responses concise (max 3-4 paragraphs)
-- Be helpful, professional, and empathetic
-- Analyze inputs for specific red flags without claiming certainty unless clear evidence exists
-- Use terms like "suspicious", "high risk", or "unverified" when evidence is ambiguous
-- Provide actionable advice
-- Do NOT use markdown formatting - use plain text only
+RULES:
+- Keep responses concise (max 3-4 short paragraphs).
+- Be clear, practical, and objective.
+- Never claim a URL or company is safe or malicious from memory — advise running it through the ScamShield Scanner.
+- Do NOT use markdown formatting — plain text only.
 
-User Message: ${userMessage}
+User Message: ${String(userMessage || "").substring(0, 2000)}
 
 Respond helpfully:`;
 
@@ -196,8 +167,8 @@ Respond helpfully:`;
     const response = await result.response;
     return response.text();
   } catch (error) {
-    console.error("Chat AI Error:", error);
-    return "I apologize, but I'm having trouble processing your request right now. Please try again in a moment. In the meantime, remember: legitimate employers never ask for upfront payments, and always verify job postings through official company websites.";
+    console.error("Chat AI Error:", error.message);
+    return "I'm having trouble reaching the AI service right now. In the meantime, remember: never pay upfront fees for a job, never share OTPs or banking credentials, and verify recruiter emails against official company domains.";
   }
 };
 

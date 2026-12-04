@@ -5,7 +5,7 @@ const getAdminStats = async (req, res) => {
     const usersCount = await pool.query("SELECT COUNT(*) FROM users");
     const scansCount = await pool.query("SELECT COUNT(*) FROM scans");
     const criticalScansCount = await pool.query(
-      "SELECT COUNT(*) FROM scans WHERE risk_level = 'Critical Risk' OR risk_score >= 81"
+      "SELECT COUNT(*) FROM scans WHERE risk_level = 'Critical Risk' OR risk_score >= 75"
     );
     const reportsCount = await pool.query("SELECT COUNT(*) FROM reports");
     const pendingReportsCount = await pool.query(
@@ -57,7 +57,11 @@ const updateReportStatus = async (req, res) => {
     const { id } = req.params;
     const { status } = req.body;
 
-    const validStatuses = ["Pending", "Under Review", "Confirmed", "Rejected"];
+    if (!/^\d+$/.test(String(id))) {
+      return res.status(400).json({ success: false, message: "Invalid report ID" });
+    }
+
+    const validStatuses = ["Pending", "Under Review", "Confirmed", "Resolved", "Rejected"];
     if (!status || !validStatuses.includes(status)) {
       return res.status(400).json({
         success: false,
@@ -66,7 +70,7 @@ const updateReportStatus = async (req, res) => {
     }
 
     const updatedReport = await pool.query(
-      `UPDATE reports SET status = $1 WHERE id = $2 RETURNING *`,
+      `UPDATE reports SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
       [status, id]
     );
 

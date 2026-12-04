@@ -18,9 +18,24 @@ const register = async (req, res) => {
       });
     }
 
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const cleanName = String(name).trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid email address",
+      });
+    }
+    if (String(password).length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must be at least 6 characters",
+      });
+    }
+
     const existingUser = await pool.query(
-      "SELECT * FROM users WHERE email = $1",
-      [email]
+      "SELECT id FROM users WHERE LOWER(email) = $1",
+      [normalizedEmail]
     );
 
     if (existingUser.rows.length > 0) {
@@ -38,8 +53,8 @@ const register = async (req, res) => {
     const newUser = await pool.query(
       `INSERT INTO users(name, email, password)
        VALUES($1, $2, $3)
-       RETURNING id, name, email`,
-      [name, email, hashedPassword]
+       RETURNING id, name, email, COALESCE(role, 'user') AS role`,
+      [cleanName, normalizedEmail, hashedPassword]
     );
 
     const token = jwt.sign(
@@ -79,9 +94,10 @@ const login = async (req, res) => {
       });
     }
 
+    const normalizedEmail = String(email).trim().toLowerCase();
     const user = await pool.query(
-      "SELECT * FROM users WHERE email = $1",
-      [email]
+      "SELECT id, name, email, password, COALESCE(role, 'user') AS role FROM users WHERE LOWER(email) = $1",
+      [normalizedEmail]
     );
 
     if (user.rows.length === 0) {
@@ -120,6 +136,7 @@ const login = async (req, res) => {
         id: user.rows[0].id,
         name: user.rows[0].name,
         email: user.rows[0].email,
+        role: user.rows[0].role || "user",
       },
     });
   } catch (error) {
@@ -183,6 +200,7 @@ const googleLogin = async (req, res) => {
         id: user.rows[0].id,
         name: user.rows[0].name,
         email: user.rows[0].email,
+        role: user.rows[0].role || "user",
       },
     });
   } catch (error) {

@@ -41,6 +41,14 @@ export const getScanHistory = async () => {
   return response.data;
 };
 
+export const getAnalytics = async (params = {}) => {
+  const response = await axios.get(`${API_URL}/analytics`, {
+    ...getAuthHeaders(),
+    params,
+  });
+  return response.data;
+};
+
 export const getSingleScan = async (id) => {
   const response = await axios.get(`${API_URL}/${id}`, getAuthHeaders());
   return response.data;

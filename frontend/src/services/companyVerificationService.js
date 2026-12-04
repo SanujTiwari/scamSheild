@@ -11,7 +11,7 @@ const getAuthHeaders = () => {
   };
 };
 
-export const verifyCompany = async ({ companyName, website }) => {
-  const response = await axios.post(`${API_URL}/verify`, { companyName, website }, getAuthHeaders());
+export const verifyCompany = async (payload) => {
+  const response = await axios.post(`${API_URL}/verify`, payload, getAuthHeaders());
   return response.data;
 };

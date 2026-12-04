@@ -20,3 +20,16 @@ export const getMyReports = async () => {
   const response = await axios.get(`${API_URL}/my-reports`, getAuthHeaders());
   return response.data;
 };
+
+export const getCommunityReports = async (params = {}) => {
+  const response = await axios.get(`${API_URL}/community`, {
+    ...getAuthHeaders(),
+    params,
+  });
+  return response.data;
+};
+
+export const updateReportStatus = async (id, status) => {
+  const response = await axios.patch(`${API_URL}/${id}/status`, { status }, getAuthHeaders());
+  return response.data;
+};

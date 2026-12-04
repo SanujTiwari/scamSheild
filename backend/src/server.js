@@ -63,6 +63,9 @@ pool.query("SELECT 1")
         // Widen reason column if it was previously VARCHAR(255)
         await pool.query(`ALTER TABLE risk_factors ALTER COLUMN reason TYPE TEXT`);
 
+        // Add metadata JSONB to scans for persisting breakdown, coverage, sources, and intel
+        await pool.query(`ALTER TABLE scans ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb`);
+
         // Companies verification lookup
         await pool.query(`
           CREATE TABLE IF NOT EXISTS companies (
@@ -102,6 +105,8 @@ pool.query("SELECT 1")
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
           )
         `);
+        await pool.query(`ALTER TABLE reports ADD COLUMN IF NOT EXISTS target_identifier VARCHAR(255)`);
+        await pool.query(`ALTER TABLE reports ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`);
 
         console.log("ScamShield database tables verified/created successfully.");
       } catch (err) {

@@ -1,13 +1,6 @@
 /**
- * ScamShield Scan Controller V2
- * Integrates: Rule Engine + AI Analysis + External Intelligence APIs
- *
- * Score combination formula:
- *   Final = (ruleScore * 0.60) + (aiScore * 0.25) + (intelScore * 0.15)
- *
- * If AI is unavailable: Final = (ruleScore * 0.75) + (intelScore * 0.25)
- * If Intel is unavailable: Final = (ruleScore * 0.75) + (aiScore * 0.25)
- * If both unavailable: Final = ruleScore (100%)
+ * ScamShield Scan Controller V3
+ * Hybrid Detection: Deterministic Risk Engine + External Threat Intelligence + Grounded Gemini AI
  */
 
 const pool = require("../config/db");
@@ -20,34 +13,31 @@ const {
   getRiskLevel,
 } = require("../services/riskEngine");
 const { generateExplanation, analyzeWithAI } = require("../services/aiService");
-const { gatherUrlIntelligence, extractDomain } = require("../services/urlIntelligenceService");
+const { gatherUrlIntelligence } = require("../services/urlIntelligenceService");
 
 // ═══════════════════════════════════════════════
-// Score Combination Engine
+// Hybrid Score Combination Engine
 // ═══════════════════════════════════════════════
 
-/**
- * Merge rule-based, AI, and threat intelligence scores with dynamic weighting.
- * If a source is unavailable, its weight is redistributed to available sources.
- */
 const combineScores = (ruleResult, aiResult, intelResult) => {
-  const aiAvailable = aiResult && aiResult.available;
-  const intelAvailable = intelResult && intelResult.score !== undefined && intelResult.sources && intelResult.sources.length > 0;
+  const aiAvailable = !!(aiResult && aiResult.available);
+  const intelAvailable = !!(intelResult && intelResult.score !== undefined && intelResult.sources && intelResult.sources.length > 0);
+  const confirmedMalicious = !!(intelResult && intelResult.confirmedMalicious);
 
   let ruleWeight, aiWeight, intelWeight;
 
   if (aiAvailable && intelAvailable) {
-    ruleWeight = 0.60;
-    aiWeight = 0.25;
-    intelWeight = 0.15;
+    ruleWeight = 0.55;
+    aiWeight = 0.20;
+    intelWeight = 0.25;
   } else if (aiAvailable && !intelAvailable) {
     ruleWeight = 0.75;
     aiWeight = 0.25;
     intelWeight = 0;
   } else if (!aiAvailable && intelAvailable) {
-    ruleWeight = 0.75;
+    ruleWeight = 0.65;
     aiWeight = 0;
-    intelWeight = 0.25;
+    intelWeight = 0.35;
   } else {
     ruleWeight = 1.0;
     aiWeight = 0;
@@ -58,70 +48,67 @@ const combineScores = (ruleResult, aiResult, intelResult) => {
   const aiScore = aiAvailable ? (aiResult.riskScore || 0) : 0;
   const intelScore = intelAvailable ? (intelResult.score || 0) : 0;
 
-  const combinedScore = Math.round(
+  let combinedScore = Math.round(
     ruleScore * ruleWeight +
     aiScore * aiWeight +
     intelScore * intelWeight
   );
 
+  // Confirmed malicious URL/domain match from Safe Browsing / URLhaus / OpenPhish / VirusTotal (>=5 engines)
+  // must NEVER be diluted below Critical Risk (85+)
+  if (confirmedMalicious) {
+    combinedScore = Math.max(combinedScore, 85);
+  }
+
   const finalScore = Math.max(0, Math.min(100, combinedScore));
 
-  // Merge risk factors from all sources
+  // Merge risk factors without duplicates
   const allFactors = [...(ruleResult.riskFactors || [])];
 
-  // Add AI indicators as risk factors
-  if (aiAvailable && aiResult.indicators) {
+  if (aiAvailable && Array.isArray(aiResult.indicators)) {
     for (const indicator of aiResult.indicators) {
-      // Avoid duplicate findings — check if reason already exists
+      const snippet = (indicator.finding || "").toLowerCase().substring(0, 28);
       const isDuplicate = allFactors.some(
-        (f) => f.reason.toLowerCase().includes(indicator.finding.toLowerCase().substring(0, 30))
+        (f) => f.reason.toLowerCase().includes(snippet)
       );
-      if (!isDuplicate) {
+      if (!isDuplicate && indicator.finding) {
         allFactors.push({
           category: indicator.category || "AI Analysis",
           reason: `[AI] ${indicator.finding}`,
-          score: Math.round(aiScore / Math.max(aiResult.indicators.length, 1)),
+          score: Math.round((aiScore * aiWeight) / Math.max(aiResult.indicators.length, 1)),
           severity: indicator.severity || "Medium",
+          source: "Gemini AI",
         });
       }
     }
   }
 
-  // Add threat intelligence findings as risk factors
-  if (intelAvailable && intelResult.findings) {
+  if (intelAvailable && Array.isArray(intelResult.findings)) {
     for (const finding of intelResult.findings) {
       allFactors.push({
-        category: finding.source === "WHOIS/RDAP" ? "Company Risk" : "Threat Intelligence",
+        category: finding.source === "WHOIS / RDAP" ? "Company Risk" : "Threat Intelligence",
         reason: `[${finding.source}] ${finding.finding}`,
-        score: Math.round(intelScore / Math.max(intelResult.findings.length, 1)),
+        score: finding.weight || Math.round((intelScore * intelWeight) / Math.max(intelResult.findings.length, 1)),
         severity: finding.severity || "Medium",
+        source: finding.source,
       });
     }
   }
 
-  // Calculate combined confidence
-  let confidenceFactors = 0;
-  let confidenceTotal = 0;
-
-  // Rule engine always contributes
-  confidenceTotal += 0.50;
-  confidenceFactors += 0.50 * (ruleResult.confidence || (ruleResult.riskFactors && ruleResult.riskFactors.length > 0 ? 0.7 : 0.3));
-
+  // Combined confidence
+  let confidenceFactors = 0.50 * (ruleResult.confidence || 0.5);
+  let confidenceTotal = 0.50;
   if (aiAvailable) {
-    confidenceTotal += 0.30;
-    confidenceFactors += 0.30 * 0.85; // AI generally has high confidence when available
+    confidenceTotal += 0.25;
+    confidenceFactors += 0.25 * 0.85;
   }
-
   if (intelAvailable) {
-    confidenceTotal += 0.20;
-    confidenceFactors += 0.20 * (intelResult.sources.length / 3); // More sources = higher confidence
+    confidenceTotal += 0.25;
+    confidenceFactors += 0.25 * Math.min(1, intelResult.sources.length / 5);
   }
+  const confidence = Math.round((confidenceFactors / confidenceTotal) * 100) / 100;
 
-  const confidence = confidenceTotal > 0
-    ? Math.round((confidenceFactors / confidenceTotal) * 100) / 100
-    : 0;
-
-  // Build sources array
+  // Sources & unavailable checks
   const sources = ["ScamShield Rule Engine"];
   if (aiAvailable) sources.push("Gemini AI Analysis");
   if (intelAvailable) {
@@ -130,14 +117,32 @@ const combineScores = (ruleResult, aiResult, intelResult) => {
     }
   }
 
+  const unavailableChecks = [];
+  if (!aiAvailable) {
+    unavailableChecks.push({ source: "Gemini AI Analysis", reason: aiResult?.reason || "Not configured or unavailable" });
+  }
+  if (intelResult?.unavailableChecks) {
+    unavailableChecks.push(...intelResult.unavailableChecks);
+  }
+
+  const recommendations = [...(ruleResult.recommendations || [])];
+  if (confirmedMalicious && !recommendations.some((r) => r.includes("threat intelligence"))) {
+    recommendations.unshift("This URL was flagged by external threat intelligence. Do not visit or enter any credentials.");
+  }
+
   return {
     score: finalScore,
     riskLevel: getRiskLevel(finalScore),
+    confirmedMalicious,
     riskFactors: allFactors,
     confidence,
-    sources,
-    reasons: allFactors.map((f) => f.reason),
-    recommendations: ruleResult.recommendations || [],
+    evidenceCoverage: ruleResult.evidenceCoverage || null,
+    calculationBreakdown: {
+      ...(ruleResult.calculationBreakdown || {}),
+      hybridWeights: { ruleScore, ruleWeight, aiScore: aiAvailable ? aiScore : null, aiWeight, intelScore: intelAvailable ? intelScore : null, intelWeight },
+      confirmedMaliciousOverride: confirmedMalicious,
+      finalScore,
+    },
     scoreBreakdown: {
       ruleScore,
       ruleWeight,
@@ -146,39 +151,67 @@ const combineScores = (ruleResult, aiResult, intelResult) => {
       intelScore: intelAvailable ? intelScore : null,
       intelWeight: intelAvailable ? intelWeight : 0,
     },
+    sources,
+    checkedSources: intelResult?.checkedSources || [],
+    unavailableChecks,
+    reasons: allFactors.map((f) => f.reason),
+    recommendations,
     aiSummary: aiAvailable ? aiResult.summary : null,
-    threatIntelligence: intelAvailable ? {
-      domain: intelResult.domain,
-      findings: intelResult.findings,
-      rawResults: intelResult.rawResults,
-    } : null,
+    threatIntelligence: intelAvailable
+      ? {
+          domain: intelResult.domain,
+          lastChecked: intelResult.lastChecked,
+          confirmedMalicious,
+          findings: intelResult.findings,
+          checkedSources: intelResult.checkedSources,
+          unavailableChecks: intelResult.unavailableChecks,
+          rawResults: intelResult.rawResults,
+        }
+      : null,
   };
 };
 
 // ═══════════════════════════════════════════════
-// Save Scan Record (with enhanced fields)
+// Persist Scan Record & Metadata
 // ═══════════════════════════════════════════════
 
 const saveScanRecord = async (userId, scanType, inputData, result) => {
+  const summaryMap = {
+    job: `${inputData.title || ""} at ${inputData.companyName || ""} — ${inputData.description || ""}`,
+    message: `[${inputData.platform || "Message"}] ${inputData.message || ""}`,
+    payment: `Amount: ${inputData.amount || "N/A"}, Method: ${inputData.method || "N/A"} — ${inputData.requestText || inputData.reason || ""}`,
+    recruiter: `Name: ${inputData.name || "N/A"}, Email: ${inputData.email || "N/A"}, Company: ${inputData.company || "N/A"}`,
+    url: inputData.url || "",
+  };
+
   let aiExplanation = "";
   try {
     aiExplanation = await generateExplanation(
-      {
-        title: inputData.title || scanType,
-        companyName: inputData.companyName || inputData.senderEmail || "N/A",
-        description: JSON.stringify(inputData),
-      },
+      { scanType, summary: summaryMap[scanType] || JSON.stringify(inputData) },
       result
     );
   } catch (err) {
-    console.error("AI Explanation error:", err);
-    aiExplanation = `This scan yielded a risk score of ${result.score}/100 (${result.riskLevel}).`;
+    console.error("AI Explanation error:", err.message);
+    aiExplanation = `This ${scanType} scan yielded a risk score of ${result.score}/100 (${result.riskLevel}).`;
   }
 
-  // 1. Insert scan
+  const metadata = {
+    confidence: result.confidence,
+    evidenceCoverage: result.evidenceCoverage,
+    calculationBreakdown: result.calculationBreakdown,
+    scoreBreakdown: result.scoreBreakdown,
+    sources: result.sources,
+    checkedSources: result.checkedSources,
+    unavailableChecks: result.unavailableChecks,
+    recommendations: result.recommendations,
+    aiSummary: result.aiSummary,
+    confirmedMalicious: result.confirmedMalicious,
+    threatIntelligence: result.threatIntelligence,
+  };
+
   const scanQuery = await pool.query(
-    `INSERT INTO scans (user_id, scan_type, input_data, risk_score, risk_level, ai_explanation)
-     VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO scans (user_id, scan_type, input_data, risk_score, risk_level, ai_explanation, metadata)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING *`,
     [
       userId,
@@ -187,41 +220,19 @@ const saveScanRecord = async (userId, scanType, inputData, result) => {
       result.score,
       result.riskLevel,
       aiExplanation,
+      JSON.stringify(metadata),
     ]
   );
 
   const savedScan = scanQuery.rows[0];
 
-  // 2. Insert risk_factors
   if (result.riskFactors && result.riskFactors.length > 0) {
     for (const factor of result.riskFactors) {
       await pool.query(
         `INSERT INTO risk_factors (scan_id, category, reason, score, severity)
          VALUES ($1, $2, $3, $4, $5)`,
-        [savedScan.id, factor.category, factor.reason, factor.score, factor.severity]
+        [savedScan.id, factor.category, factor.reason, factor.score || 0, factor.severity || "Medium"]
       );
-    }
-  }
-
-  // Also maintain backwards compatibility in jobs table if it's a job scan
-  if (scanType === "job" && inputData.title && inputData.companyName) {
-    try {
-      await pool.query(
-        `INSERT INTO jobs (user_id, title, company_name, description, risk_score, risk_level, reasons, ai_explanation)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [
-          userId,
-          inputData.title,
-          inputData.companyName,
-          inputData.description || "",
-          result.score,
-          result.riskLevel,
-          JSON.stringify(result.reasons || []),
-          aiExplanation,
-        ]
-      );
-    } catch (e) {
-      console.error("Jobs fallback table insert error:", e);
     }
   }
 
@@ -230,10 +241,33 @@ const saveScanRecord = async (userId, scanType, inputData, result) => {
     riskFactors: result.riskFactors || [],
     recommendations: result.recommendations || [],
     confidence: result.confidence,
+    evidenceCoverage: result.evidenceCoverage,
+    calculationBreakdown: result.calculationBreakdown,
     sources: result.sources,
+    checkedSources: result.checkedSources,
+    unavailableChecks: result.unavailableChecks,
     scoreBreakdown: result.scoreBreakdown,
     aiSummary: result.aiSummary,
+    confirmedMalicious: result.confirmedMalicious,
     threatIntelligence: result.threatIntelligence,
+  };
+};
+
+const hydrateScanRow = (row) => {
+  const meta = row.metadata || {};
+  return {
+    ...row,
+    confidence: meta.confidence ?? null,
+    evidenceCoverage: meta.evidenceCoverage ?? null,
+    calculationBreakdown: meta.calculationBreakdown ?? null,
+    scoreBreakdown: meta.scoreBreakdown ?? null,
+    sources: meta.sources ?? ["ScamShield Rule Engine"],
+    checkedSources: meta.checkedSources ?? [],
+    unavailableChecks: meta.unavailableChecks ?? [],
+    recommendations: meta.recommendations ?? [],
+    aiSummary: meta.aiSummary ?? null,
+    confirmedMalicious: meta.confirmedMalicious ?? false,
+    threatIntelligence: meta.threatIntelligence ?? null,
   };
 };
 
@@ -249,16 +283,19 @@ const scanJob = async (req, res) => {
     }
 
     const inputData = { title, companyName, description, salary, email, phone, website };
-    const fullText = `${title} ${companyName} ${description} ${salary || ""} ${email || ""}`;
+    const fullText = `${title} ${companyName} ${description} ${salary || ""} ${email || ""} ${website || ""}`;
 
-    // Run rule engine and AI analysis in parallel
-    const [ruleResult, aiResult] = await Promise.all([
+    const intelPromise = website
+      ? gatherUrlIntelligence(website, { skipRedirects: true }).catch(() => null)
+      : Promise.resolve(null);
+
+    const [ruleResult, aiResult, intelResult] = await Promise.all([
       Promise.resolve(analyzeJob(inputData)),
       analyzeWithAI(fullText, "job"),
+      intelPromise,
     ]);
 
-    // Combine scores (no intel for job scans — they don't have URLs)
-    const combinedResult = combineScores(ruleResult, aiResult, null);
+    const combinedResult = combineScores(ruleResult, aiResult, intelResult);
     const saved = await saveScanRecord(req.user.id, "job", inputData, combinedResult);
 
     res.status(201).json({ success: true, scan: saved });
@@ -271,30 +308,23 @@ const scanJob = async (req, res) => {
 const scanMessage = async (req, res) => {
   try {
     const { message, senderEmail, senderPhone, platform } = req.body;
-    if (!message) {
+    if (!message || !String(message).trim()) {
       return res.status(400).json({ success: false, message: "Message content is required" });
     }
 
     const inputData = { message, senderEmail, senderPhone, platform };
     const fullText = `${message} ${senderEmail || ""} ${platform || ""}`;
 
-    // Run rule engine and AI analysis in parallel
-    const [ruleResult, aiResult] = await Promise.all([
+    const urlPattern = /https?:\/\/[^\s<>"{}|\\^`\[\]]+/gi;
+    const extractedUrls = String(message).match(urlPattern) || [];
+
+    const [ruleResult, aiResult, intelResult] = await Promise.all([
       Promise.resolve(analyzeMessage(inputData)),
       analyzeWithAI(fullText, "message"),
+      extractedUrls.length > 0
+        ? gatherUrlIntelligence(extractedUrls[0]).catch(() => null)
+        : Promise.resolve(null),
     ]);
-
-    // Check if message contains URLs — if so, gather threat intelligence
-    const urlPattern = /https?:\/\/[^\s<>"{}|\\^`\[\]]+/gi;
-    const extractedUrls = message.match(urlPattern) || [];
-    let intelResult = null;
-    if (extractedUrls.length > 0) {
-      try {
-        intelResult = await gatherUrlIntelligence(extractedUrls[0]);
-      } catch (err) {
-        console.error("URL intel in message scan error:", err.message);
-      }
-    }
 
     const combinedResult = combineScores(ruleResult, aiResult, intelResult);
     const saved = await saveScanRecord(req.user.id, "message", inputData, combinedResult);
@@ -359,28 +389,23 @@ const scanRecruiter = async (req, res) => {
 const scanUrl = async (req, res) => {
   try {
     const { url } = req.body;
-    if (!url) {
+    if (!url || !String(url).trim()) {
       return res.status(400).json({ success: false, message: "URL is required" });
     }
 
-    // Basic URL input sanitization
-    const sanitizedUrl = url.trim().substring(0, 2048);
-
+    const sanitizedUrl = String(url).trim().substring(0, 2048);
     const inputData = { url: sanitizedUrl };
 
-    // Run ALL THREE analysis layers in parallel for URL scans
     const [ruleResult, aiResult, intelResult] = await Promise.all([
       Promise.resolve(analyzeUrl(inputData)),
       analyzeWithAI(sanitizedUrl, "url"),
       gatherUrlIntelligence(sanitizedUrl).catch((err) => {
         console.error("URL intelligence gathering error:", err.message);
-        return { sources: [], score: 0, findings: [] };
+        return { sources: [], score: 0, findings: [], unavailableChecks: [{ source: "Threat Intelligence", reason: err.message }] };
       }),
     ]);
 
     const combinedResult = combineScores(ruleResult, aiResult, intelResult);
-
-    // Preserve URL structural analysis from rule engine
     if (ruleResult.urlAnalysis) {
       combinedResult.urlAnalysis = ruleResult.urlAnalysis;
     }
@@ -395,7 +420,141 @@ const scanUrl = async (req, res) => {
 };
 
 // ═══════════════════════════════════════════════
-// History & CRUD (preserved from V1)
+// Real PostgreSQL Analytics Endpoint
+// ═══════════════════════════════════════════════
+
+const getAnalytics = async (req, res) => {
+  try {
+    const { startDate, endDate, scanType } = req.query;
+    const params = [req.user.id];
+    const conditions = ["s.user_id = $1"];
+
+    if (scanType && scanType !== "all") {
+      params.push(scanType);
+      conditions.push(`s.scan_type = $${params.length}`);
+    }
+    if (startDate) {
+      params.push(startDate);
+      conditions.push(`s.created_at >= $${params.length}::date`);
+    }
+    if (endDate) {
+      params.push(endDate);
+      conditions.push(`s.created_at < ($${params.length}::date + INTERVAL '1 day')`);
+    }
+
+    const whereClause = conditions.join(" AND ");
+
+    const [scansRes, topFactorsRes, reportsRes] = await Promise.all([
+      pool.query(
+        `SELECT s.id, s.scan_type, s.input_data, s.risk_score, s.risk_level, s.metadata, s.created_at
+         FROM scans s
+         WHERE ${whereClause}
+         ORDER BY s.created_at DESC`,
+        params
+      ),
+      pool.query(
+        `SELECT rf.category, rf.reason, COUNT(*)::int AS occurrences
+         FROM risk_factors rf
+         INNER JOIN scans s ON s.id = rf.scan_id
+         WHERE ${whereClause}
+         GROUP BY rf.category, rf.reason
+         ORDER BY occurrences DESC
+         LIMIT 8`,
+        params
+      ),
+      pool.query(
+        `SELECT
+           COUNT(*)::int AS total_community_reports,
+           COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS confirmed_reports,
+           COUNT(*) FILTER (WHERE user_id = $1)::int AS my_reports
+         FROM reports`,
+        [req.user.id]
+      ),
+    ]);
+
+    const rows = scansRes.rows;
+    const totalScans = rows.length;
+
+    let lowRisk = 0;
+    let moderateRisk = 0;
+    let highRisk = 0;
+    let criticalRisk = 0;
+    const uniqueThreatSet = new Set();
+    const categoryCounts = { job: 0, message: 0, payment: 0, recruiter: 0, url: 0 };
+    const dailyMap = new Map();
+    const sourceCounts = new Map();
+
+    for (const row of rows) {
+      const score = row.risk_score || 0;
+      if (score >= 75) criticalRisk++;
+      else if (score >= 50) highRisk++;
+      else if (score >= 25) moderateRisk++;
+      else lowRisk++;
+
+      if (categoryCounts[row.scan_type] !== undefined) {
+        categoryCounts[row.scan_type]++;
+      }
+
+      // Unique threats: distinct flagged entities (score >= 50)
+      if (score >= 50) {
+        const d = row.input_data || {};
+        const key = (d.url || d.email || d.companyName || d.title || d.message || String(row.id))
+          .toString()
+          .trim()
+          .toLowerCase()
+          .slice(0, 120);
+        uniqueThreatSet.add(`${row.scan_type}:${key}`);
+      }
+
+      // Daily trend
+      const dateStr = new Date(row.created_at).toISOString().slice(0, 10);
+      if (!dailyMap.has(dateStr)) {
+        dailyMap.set(dateStr, { date: dateStr, total: 0, flagged: 0, safe: 0 });
+      }
+      const day = dailyMap.get(dateStr);
+      day.total++;
+      if (score >= 50) day.flagged++;
+      else day.safe++;
+
+      // Detection source breakdown
+      const srcs = row.metadata?.sources || ["ScamShield Rule Engine"];
+      for (const s of srcs) {
+        sourceCounts.set(s, (sourceCounts.get(s) || 0) + 1);
+      }
+    }
+
+    const dailyTrends = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+    const detectionSources = Array.from(sourceCounts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count);
+
+    res.status(200).json({
+      success: true,
+      analytics: {
+        totalScans,
+        uniqueThreats: uniqueThreatSet.size,
+        riskDistribution: {
+          low: lowRisk,
+          moderate: moderateRisk,
+          high: highRisk,
+          critical: criticalRisk,
+        },
+        scamCategories: Object.entries(categoryCounts).map(([category, count]) => ({ category, count })),
+        dailyTrends,
+        topIndicators: topFactorsRes.rows,
+        detectionSources,
+        communityReports: reportsRes.rows[0] || { total_community_reports: 0, confirmed_reports: 0, my_reports: 0 },
+        recentScans: rows.slice(0, 5),
+      },
+    });
+  } catch (error) {
+    console.error("Get Analytics Error:", error);
+    res.status(500).json({ success: false, message: "Failed to load analytics" });
+  }
+};
+
+// ═══════════════════════════════════════════════
+// History & CRUD
 // ═══════════════════════════════════════════════
 
 const getScanHistory = async (req, res) => {
@@ -410,7 +569,11 @@ const getScanHistory = async (req, res) => {
       [req.user.id]
     );
 
-    res.status(200).json({ success: true, count: query.rows.length, scans: query.rows });
+    res.status(200).json({
+      success: true,
+      count: query.rows.length,
+      scans: query.rows.map(hydrateScanRow),
+    });
   } catch (error) {
     console.error("Get Scan History Error:", error);
     res.status(500).json({ success: false, message: "Server Error" });
@@ -420,6 +583,10 @@ const getScanHistory = async (req, res) => {
 const getSingleScan = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!/^\d+$/.test(String(id))) {
+      return res.status(400).json({ success: false, message: "Invalid scan ID" });
+    }
+
     const query = await pool.query(
       `SELECT s.*, COALESCE(json_agg(rf.*) FILTER (WHERE rf.id IS NOT NULL), '[]') AS risk_factors
        FROM scans s
@@ -433,7 +600,7 @@ const getSingleScan = async (req, res) => {
       return res.status(404).json({ success: false, message: "Scan not found" });
     }
 
-    res.status(200).json({ success: true, scan: query.rows[0] });
+    res.status(200).json({ success: true, scan: hydrateScanRow(query.rows[0]) });
   } catch (error) {
     console.error("Get Single Scan Error:", error);
     res.status(500).json({ success: false, message: "Server Error" });
@@ -443,6 +610,10 @@ const getSingleScan = async (req, res) => {
 const deleteScan = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!/^\d+$/.test(String(id))) {
+      return res.status(400).json({ success: false, message: "Invalid scan ID" });
+    }
+
     const deleted = await pool.query(
       `DELETE FROM scans WHERE id = $1 AND user_id = $2 RETURNING *`,
       [id, req.user.id]
@@ -465,7 +636,9 @@ module.exports = {
   scanPayment,
   scanRecruiter,
   scanUrl,
+  getAnalytics,
   getScanHistory,
   getSingleScan,
   deleteScan,
+  combineScores,
 };

@@ -3,7 +3,7 @@ const pool = require("../config/db");
 const profile = async (req, res) => {
   try {
     const user = await pool.query(
-      "SELECT id, name, email, created_at FROM users WHERE id = $1",
+      "SELECT id, name, email, COALESCE(role, 'user') AS role, created_at FROM users WHERE id = $1",
       [req.user.id]
     );
 
