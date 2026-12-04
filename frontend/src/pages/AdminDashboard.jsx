@@ -29,7 +29,24 @@ export default function AdminDashboard() {
   };
 
   useEffect(() => {
-    loadAdminData();
+    let active = true;
+    (async () => {
+      try {
+        const [statsRes, reportsRes] = await Promise.all([
+          getAdminStats(),
+          getAdminReports(),
+        ]);
+        if (active) {
+          setStats(statsRes.stats);
+          setReports(reportsRes.reports || []);
+        }
+      } catch (error) {
+        if (active) toast.error(error.response?.data?.message || "Admin access required.");
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    })();
+    return () => { active = false; };
   }, []);
 
   const handleStatusUpdate = async (reportId, newStatus) => {

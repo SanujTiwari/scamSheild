@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  ShieldAlert,
   CheckCircle2,
   AlertTriangle,
   ChevronDown,

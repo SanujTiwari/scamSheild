@@ -69,9 +69,34 @@ export default function ReportScam() {
   }, []);
 
   useEffect(() => {
-    if (activeTab === "community") loadCommunity();
-    if (activeTab === "mine") loadMine();
-  }, [activeTab, loadCommunity, loadMine]);
+    let active = true;
+    (async () => {
+      if (activeTab === "community") {
+        try {
+          const res = await getCommunityReports({
+            q: searchQ || undefined,
+            scamType: typeFilter !== "all" ? typeFilter : undefined,
+            status: statusFilter !== "all" ? statusFilter : undefined,
+          });
+          if (active) setCommunityReports(res.reports || []);
+        } catch {
+          if (active) toast.error("Failed to load community reports");
+        } finally {
+          if (active) setLoading(false);
+        }
+      } else if (activeTab === "mine") {
+        try {
+          const res = await getMyReports();
+          if (active) setMyReports(res.reports || []);
+        } catch {
+          if (active) toast.error("Failed to load your reports");
+        } finally {
+          if (active) setLoading(false);
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, [activeTab, searchQ, typeFilter, statusFilter]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

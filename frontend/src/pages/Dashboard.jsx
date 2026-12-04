@@ -58,8 +58,23 @@ function Dashboard() {
   }, [scanType, startDate, endDate]);
 
   useEffect(() => {
-    loadAnalytics();
-  }, [loadAnalytics]);
+    let active = true;
+    (async () => {
+      try {
+        const params = {};
+        if (scanType !== "all") params.scanType = scanType;
+        if (startDate) params.startDate = startDate;
+        if (endDate) params.endDate = endDate;
+        const res = await getAnalytics(params);
+        if (active) setAnalytics(res.analytics);
+      } catch (error) {
+        if (active) toast.error(error.response?.data?.message || "Failed to load overview analytics");
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [scanType, startDate, endDate]);
 
   const handleInspectScan = async (scanId) => {
     try {

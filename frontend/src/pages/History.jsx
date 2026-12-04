@@ -29,20 +29,19 @@ export default function History() {
   const [typeFilter, setTypeFilter] = useState("all");
   const [levelFilter, setLevelFilter] = useState("all");
 
-  const loadHistory = async () => {
-    setIsLoading(true);
-    try {
-      const res = await getScanHistory();
-      setScans(res?.scans || []);
-    } catch {
-      toast.error("Failed to load scan history");
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadHistory();
+    let active = true;
+    (async () => {
+      try {
+        const res = await getScanHistory();
+        if (active) setScans(res?.scans || []);
+      } catch {
+        if (active) toast.error("Failed to load scan history");
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    })();
+    return () => { active = false; };
   }, []);
 
   const filteredScans = useMemo(() => {
