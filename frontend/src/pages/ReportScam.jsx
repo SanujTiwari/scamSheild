@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import toast from "react-hot-toast";
 import { Flag, Send, Search, CheckCircle2, Clock } from "lucide-react";
@@ -39,34 +39,6 @@ export default function ReportScam() {
     evidence: "",
   });
   const [submitting, setSubmitting] = useState(false);
-
-  const loadCommunity = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await getCommunityReports({
-        q: searchQ || undefined,
-        scamType: typeFilter !== "all" ? typeFilter : undefined,
-        status: statusFilter !== "all" ? statusFilter : undefined,
-      });
-      setCommunityReports(res.reports || []);
-    } catch {
-      toast.error("Failed to load community reports");
-    } finally {
-      setLoading(false);
-    }
-  }, [searchQ, typeFilter, statusFilter]);
-
-  const loadMine = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await getMyReports();
-      setMyReports(res.reports || []);
-    } catch {
-      toast.error("Failed to load your reports");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
 
   useEffect(() => {
     let active = true;
