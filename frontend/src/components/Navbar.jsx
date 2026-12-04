@@ -1,7 +1,20 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { Shield, Flag, Settings, LogOut, ChevronDown, Menu, X, BarChart3, Plus, FileCheck, Home, ArrowRight } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
+import {
+  Shield,
+  Flag,
+  Settings,
+  LogOut,
+  ChevronDown,
+  Menu,
+  X,
+  BarChart3,
+  ScanSearch,
+  History,
+  Building2,
+  Bot,
+  ShieldAlert,
+} from "lucide-react";
 import { getUserProfile } from "../services/authService";
 
 function Navbar() {
@@ -10,18 +23,10 @@ function Navbar() {
   const [user, setUser] = useState(null);
   const [showDropdown, setShowDropdown] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
-  const [scrolled, setScrolled] = useState(false);
   const dropdownRef = useRef(null);
 
   const token = localStorage.getItem("token");
   const isAuthenticated = !!token && !!user;
-
-  useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 20);
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
 
   useEffect(() => {
     const loadUser = async () => {
@@ -32,8 +37,8 @@ function Navbar() {
       try {
         const response = await getUserProfile();
         setUser(response.user);
-      } catch (error) {
-        localStorage.removeItem('token');
+      } catch {
+        localStorage.removeItem("token");
         setUser(null);
       }
     };
@@ -46,213 +51,199 @@ function Navbar() {
         setShowDropdown(false);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem('token');
+    localStorage.removeItem("token");
     setUser(null);
     setShowDropdown(false);
     setShowMobileMenu(false);
-    navigate('/auth');
+    navigate("/auth");
   };
 
-  const navLinks = location.pathname === "/" ? [
-    { path: '/', label: 'Home', isAnchor: false },
-    { path: '#how-it-works', label: 'How It Works', isAnchor: true },
-    { path: '#features', label: 'Features', isAnchor: true },
-    { path: '/safety-center', label: 'Safety Center', isAnchor: false },
-  ] : [
-    { path: '/', label: 'Home', icon: Home },
-    { path: '/safety-center', label: 'Safety Center', icon: Shield },
-    ...(isAuthenticated ? [
-      { path: '/scanner', label: 'Scanner', icon: Plus },
-      { path: '/dashboard', label: 'Dashboard', icon: BarChart3 },
-      { path: '/history', label: 'History', icon: FileCheck },
-      { path: '/report-scam', label: 'Report Scam', icon: Flag },
-    ] : []),
-  ];
+  const navLinks = isAuthenticated
+    ? [
+        { path: "/dashboard", label: "Overview", icon: BarChart3 },
+        { path: "/scanner", label: "Scan", icon: ScanSearch },
+        { path: "/history", label: "Scan History", icon: History },
+        { path: "/company-verification", label: "Company Verification", icon: Building2 },
+        { path: "/report-scam", label: "Community Reports", icon: Flag },
+        { path: "/assistant", label: "Security Assistant", icon: Bot },
+        { path: "/settings", label: "Settings", icon: Settings },
+      ]
+    : [
+        { path: "/", label: "Home" },
+        { path: "/safety-center", label: "Safety Center" },
+      ];
 
   return (
-    <header className="sticky top-0 z-50 py-3 px-4 sm:px-6">
-      <div
-        className={`max-w-6xl mx-auto rounded-full border transition-all duration-300 px-5 py-2.5 flex items-center justify-between ${
-          scrolled
-            ? "bg-[#080C13]/90 backdrop-blur-xl border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.5)]"
-            : "bg-[#0B111A]/60 backdrop-blur-lg border-white/10"
-        }`}
-      >
-        {/* Logo */}
-        <div
-          className="group flex items-center gap-2.5 cursor-pointer select-none"
-          onClick={() => navigate('/')}
+    <header className="sticky top-0 z-50 bg-[#0A0F18]/95 backdrop-blur border-b border-slate-800">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+        {/* Brand */}
+        <button
+          type="button"
+          onClick={() => navigate(isAuthenticated ? "/dashboard" : "/")}
+          className="flex items-center gap-2.5 text-left cursor-pointer focus:outline-none"
         >
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-indigo-500 to-violet-500 p-[1px] shadow-[0_0_15px_rgba(99,102,241,0.4)]">
-            <div className="w-full h-full bg-[#05070B] rounded-[7px] flex items-center justify-center">
-              <Shield className="w-4 h-4 text-indigo-400" strokeWidth={2.2} />
-            </div>
+          <div className="w-7 h-7 rounded-md bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center">
+            <Shield className="w-4 h-4 text-emerald-400" strokeWidth={2.2} />
           </div>
-          <span className="font-display font-bold text-[18px] tracking-tight text-white flex items-center gap-1.5">
+          <span className="font-semibold text-[15px] tracking-tight text-slate-100">
             ScamShield
-            <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse" />
           </span>
-        </div>
+        </button>
 
-        {/* Desktop Nav Links */}
-        <nav className="hidden md:flex items-center gap-1 bg-[#05070B]/50 p-1 border border-white/5 rounded-full">
+        {/* Desktop Nav */}
+        <nav className="hidden lg:flex items-center gap-1">
           {navLinks.map((link) => {
             const isActive = location.pathname === link.path;
-            if (link.isAnchor) {
-              return (
-                <a
-                  key={link.path}
-                  href={link.path}
-                  className="px-4 py-1.5 rounded-full font-mono text-[11px] uppercase tracking-wider text-[#94A3B8] hover:text-white hover:bg-white/5 transition-all"
-                >
-                  {link.label}
-                </a>
-              );
-            }
+            const Icon = link.icon;
             return (
               <button
                 key={link.path}
+                type="button"
                 onClick={() => navigate(link.path)}
-                className={`relative px-4 py-1.5 rounded-full font-mono text-[11px] uppercase tracking-wider transition-all cursor-pointer ${
-                  isActive ? "text-white font-semibold" : "text-[#94A3B8] hover:text-white hover:bg-white/5"
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? "bg-slate-800 text-white"
+                    : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/50"
                 }`}
               >
-                {isActive && (
-                  <motion.div
-                    layoutId="activePill"
-                    className="absolute inset-0 rounded-full bg-white/10 border border-white/10"
-                    transition={{ type: "spring", stiffness: 400, damping: 30 }}
-                  />
-                )}
-                <span className="relative z-10">{link.label}</span>
+                {Icon && <Icon className="w-3.5 h-3.5" />}
+                <span>{link.label}</span>
               </button>
             );
           })}
+          {isAuthenticated && user?.role === "admin" && (
+            <button
+              type="button"
+              onClick={() => navigate("/admin")}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                location.pathname === "/admin"
+                  ? "bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                  : "text-rose-400 hover:bg-rose-500/10"
+              }`}
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>Admin</span>
+            </button>
+          )}
         </nav>
 
-        {/* Right Action */}
-        <div className="flex items-center gap-3">
+        {/* Right Controls */}
+        <div className="flex items-center gap-2">
           {isAuthenticated ? (
-            <div className="relative hidden md:block" ref={dropdownRef}>
+            <div className="relative hidden sm:block" ref={dropdownRef}>
               <button
+                type="button"
                 onClick={() => setShowDropdown(!showDropdown)}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/10 bg-[#080C13] hover:border-indigo-500/50 transition-all cursor-pointer shadow-xs"
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-slate-800 bg-slate-900 hover:border-slate-700 transition-colors cursor-pointer"
               >
-                <div className="w-6 h-6 rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 flex items-center justify-center font-mono text-[10px] font-bold text-white">
-                  {user?.name?.charAt(0)?.toUpperCase() || 'U'}
+                <div className="w-5 h-5 rounded bg-emerald-500/20 text-emerald-300 flex items-center justify-center text-[11px] font-semibold">
+                  {user?.name?.charAt(0)?.toUpperCase() || "U"}
                 </div>
-                <span className="font-mono text-[11px] text-white max-w-[100px] truncate font-medium">
-                  {user?.name || 'User'}
+                <span className="text-xs text-slate-200 max-w-[110px] truncate">
+                  {user?.name || "User"}
                 </span>
-                <ChevronDown className={`w-3.5 h-3.5 text-[#94A3B8] transition-transform ${showDropdown ? 'rotate-180' : ''}`} />
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
               </button>
 
-              <AnimatePresence>
-                {showDropdown && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 6, scale: 0.96 }}
-                    transition={{ duration: 0.15 }}
-                    className="absolute right-0 mt-3 w-60 rounded-xl bg-[#0B111A] border border-white/10 shadow-2xl py-2 z-50 overflow-hidden"
+              {showDropdown && (
+                <div className="absolute right-0 mt-1.5 w-52 rounded-md border border-slate-800 bg-[#0F172A] shadow-lg py-1 z-50">
+                  <div className="px-3 py-2 border-b border-slate-800">
+                    <p className="text-xs font-medium text-slate-200 truncate">{user?.name}</p>
+                    <p className="text-[11px] text-slate-400 truncate">{user?.email}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDropdown(false);
+                      navigate("/safety-center");
+                    }}
+                    className="w-full text-left px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
                   >
-                    <div className="px-4 py-3 border-b border-white/10 bg-[#080C13]">
-                      <span className="font-mono text-[9px] uppercase tracking-widest text-indigo-400 block font-bold">AI Protection Clearance</span>
-                      <p className="font-display font-semibold text-sm text-white mt-0.5">{user?.name || 'User'}</p>
-                      <p className="font-mono text-xs text-[#94A3B8] truncate">{user?.email || ''}</p>
-                    </div>
-                    <div className="p-1">
-                      <button
-                        onClick={() => { setShowDropdown(false); navigate('/dashboard'); }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-mono text-[11px] uppercase tracking-wider text-white hover:bg-white/5 transition-colors cursor-pointer"
-                      >
-                        <BarChart3 className="w-3.5 h-3.5 text-indigo-400" />
-                        Intelligence Dashboard
-                      </button>
-                      <button
-                        onClick={() => { setShowDropdown(false); navigate('/report-scam'); }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-mono text-[11px] uppercase tracking-wider text-white hover:bg-white/5 transition-colors cursor-pointer"
-                      >
-                        <Flag className="w-3.5 h-3.5 text-violet-400" />
-                        Report Threat
-                      </button>
-                    </div>
-                    <div className="border-t border-white/10 my-1" />
-                    <div className="p-1">
-                      <button
-                        onClick={handleLogout}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-mono text-[11px] uppercase tracking-wider text-[#F43F5E] hover:bg-rose-500/10 transition-colors cursor-pointer"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        Sign Out
-                      </button>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                    Safety Center
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDropdown(false);
+                      navigate("/settings");
+                    }}
+                    className="w-full text-left px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  >
+                    Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-full text-left px-3 py-2 text-xs text-rose-400 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign out
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <button
-              onClick={() => navigate('/auth')}
-              className="group relative font-mono text-[11px] uppercase tracking-widest bg-gradient-to-r from-indigo-600 to-violet-600 text-white px-5 py-2 rounded-full font-bold hover:shadow-[0_0_20px_rgba(99,102,241,0.4)] transition-all flex items-center gap-1.5 cursor-pointer active:scale-[0.98]"
+              type="button"
+              onClick={() => navigate("/auth")}
+              className="px-3.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors cursor-pointer"
             >
-              Get Started
-              <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
+              Sign In
             </button>
           )}
 
-          {/* Mobile Menu Button */}
+          {/* Mobile Menu Toggle */}
           <button
+            type="button"
             onClick={() => setShowMobileMenu(!showMobileMenu)}
-            className="md:hidden p-2 rounded-full border border-white/10 bg-[#080C13] text-white"
+            className="lg:hidden p-1.5 rounded-md border border-slate-800 text-slate-300 hover:bg-slate-800 cursor-pointer"
+            aria-label="Toggle navigation"
           >
             {showMobileMenu ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
         </div>
       </div>
 
-      {/* Mobile Drawer */}
-      <AnimatePresence>
-        {showMobileMenu && (
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            transition={{ duration: 0.2 }}
-            className="md:hidden mt-2 p-4 rounded-2xl bg-[#0B111A] border border-white/10 space-y-2 shadow-2xl"
-          >
-            {navLinks.map((link) => (
+      {/* Mobile Nav Drawer */}
+      {showMobileMenu && (
+        <div className="lg:hidden border-t border-slate-800 bg-[#0A0F18] px-4 py-3 space-y-1">
+          {navLinks.map((link) => {
+            const isActive = location.pathname === link.path;
+            const Icon = link.icon;
+            return (
               <button
                 key={link.path}
+                type="button"
                 onClick={() => {
-                  if (link.isAnchor) {
-                    window.location.href = link.path;
-                  } else {
-                    navigate(link.path);
-                  }
                   setShowMobileMenu(false);
+                  navigate(link.path);
                 }}
-                className="w-full flex items-center justify-between px-4 py-2.5 rounded-xl font-mono text-[11px] uppercase tracking-widest text-[#94A3B8] hover:text-white hover:bg-white/5 text-left"
+                className={`w-full flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium cursor-pointer ${
+                  isActive ? "bg-slate-800 text-white" : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-100"
+                }`}
               >
-                {link.label}
+                {Icon && <Icon className="w-3.5 h-3.5" />}
+                <span>{link.label}</span>
               </button>
-            ))}
-            <div className="pt-2 border-t border-white/10">
-              <button
-                onClick={() => { setShowMobileMenu(false); navigate('/auth'); }}
-                className="w-full bg-gradient-to-r from-[#00F5A0] to-[#00D9FF] text-[#05070B] font-mono text-[11px] uppercase tracking-widest py-2.5 rounded-xl font-bold text-center"
-              >
-                Get Started &rarr;
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            );
+          })}
+          {isAuthenticated && (
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium text-rose-400 hover:bg-slate-800/50 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign out</span>
+            </button>
+          )}
+        </div>
+      )}
     </header>
   );
 }

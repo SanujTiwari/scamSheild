@@ -1,9 +1,24 @@
-import { ShieldAlert, CheckCircle2, Info, Lightbulb, ArrowUpRight, Flag, Sparkles, AlertTriangle, Globe, Database, Cpu, ExternalLink } from "lucide-react";
+import { useState } from "react";
+import {
+  ShieldAlert,
+  CheckCircle2,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Flag,
+  FileDown,
+  RotateCcw,
+  Clock,
+  Info,
+} from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { motion } from "framer-motion";
+import { generateAnalysisPDF } from "../utils/pdfExport";
 
 export default function RiskCard({ scan, onReset }) {
   const navigate = useNavigate();
+  const [expandedIdx, setExpandedIdx] = useState(null);
+  const [showBreakdown, setShowBreakdown] = useState(false);
+
   if (!scan) return null;
 
   const score = scan.risk_score !== undefined ? scan.risk_score : scan.riskScore || 0;
@@ -12,293 +27,331 @@ export default function RiskCard({ scan, onReset }) {
   const recommendations = scan.recommendations || [];
   const explanation = scan.ai_explanation || scan.aiExplanation || "";
   const confidence = scan.confidence;
+  const evidenceCoverage = scan.evidenceCoverage;
+  const calculationBreakdown = scan.calculationBreakdown;
+  const checkedSources = scan.checkedSources || [];
   const sources = scan.sources || [];
-  const scoreBreakdown = scan.scoreBreakdown;
-  const aiSummary = scan.aiSummary;
-  const threatIntelligence = scan.threatIntelligence;
+  const unavailableChecks = scan.unavailableChecks || [];
+  const confirmedMalicious = scan.confirmedMalicious;
 
-  const getLevelBadgeClass = (l, s) => {
-    if (s >= 81 || l === "Critical Risk") return "bg-rose-500/10 text-rose-400 border-rose-500/40 font-bold shadow-[0_0_15px_rgba(244,63,94,0.2)]";
-    if (s >= 61 || l === "High Risk") return "bg-rose-500/10 text-rose-400 border-rose-500/30 font-bold";
-    if (s >= 41 || l === "Medium Risk") return "bg-amber-500/10 text-amber-400 border-amber-500/30 font-semibold";
-    if (s >= 21 || l === "Low Risk") return "bg-cyan-500/10 text-cyan-400 border-cyan-500/30 font-medium";
-    return "bg-[#00F5A0]/10 text-[#00F5A0] border-[#00F5A0]/30 font-semibold shadow-[0_0_15px_rgba(0,245,160,0.15)]";
+  const getBadgeStyle = (s) => {
+    if (s >= 75) return "bg-rose-500/15 text-rose-300 border-rose-500/40";
+    if (s >= 50) return "bg-orange-500/15 text-orange-300 border-orange-500/40";
+    if (s >= 25) return "bg-amber-500/15 text-amber-300 border-amber-500/40";
+    return "bg-emerald-500/15 text-emerald-300 border-emerald-500/40";
   };
 
-  const getSeverityBadgeClass = (severity) => {
-    if (severity === "Critical" || severity === "High") return "bg-rose-500/20 text-rose-300 font-bold";
-    if (severity === "Medium") return "bg-amber-500/20 text-amber-300 font-semibold";
-    return "bg-white/10 text-[#94A3B8] font-medium";
+  const getScoreColor = (s) => {
+    if (s >= 75) return "text-rose-400";
+    if (s >= 50) return "text-orange-400";
+    if (s >= 25) return "text-amber-400";
+    return "text-emerald-400";
   };
 
-  const getSourceIcon = (source) => {
-    if (source.includes("Google")) return <Globe className="w-3 h-3" />;
-    if (source.includes("VirusTotal")) return <Database className="w-3 h-3" />;
-    if (source.includes("WHOIS") || source.includes("RDAP")) return <ExternalLink className="w-3 h-3" />;
-    if (source.includes("AI") || source.includes("Gemini")) return <Sparkles className="w-3 h-3" />;
-    return <Cpu className="w-3 h-3" />;
+  const getSeverityBadge = (severity) => {
+    if (severity === "Critical") return "bg-rose-500/15 text-rose-300 border-rose-500/30";
+    if (severity === "High") return "bg-orange-500/15 text-orange-300 border-orange-500/30";
+    if (severity === "Medium") return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+    return "bg-slate-800 text-slate-300 border-slate-700";
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 12, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={{ duration: 0.3 }}
-      className="bg-[#0B111A] border border-white/10 rounded-3xl shadow-2xl overflow-hidden my-6"
-    >
-      {/* Header Banner */}
-      <div className="p-6 sm:p-8 border-b border-white/10 bg-[#080C13]/80">
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-          {/* Circular Score Gauge & Verdict */}
-          <div className="flex items-center gap-6">
-            <div className="relative w-28 h-28 flex items-center justify-center flex-shrink-0">
-              <svg className="w-28 h-28 -rotate-90" viewBox="0 0 120 120">
-                <circle cx="60" cy="60" r="50" fill="none" stroke="currentColor" strokeWidth="7" className="text-white/10" />
-                <motion.circle
-                  cx="60"
-                  cy="60"
-                  r="50"
-                  fill="none"
-                  strokeWidth="7"
-                  stroke={score >= 81 ? "#F43F5E" : score >= 61 ? "#F43F5E" : score >= 41 ? "#F59E0B" : "#00F5A0"}
-                  strokeDasharray="314.15"
-                  initial={{ strokeDashoffset: 314.15 }}
-                  animate={{ strokeDashoffset: 314.15 - (score / 100) * 314.15 }}
-                  transition={{ duration: 1.2, ease: "easeOut" }}
-                  strokeLinecap="round"
-                />
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span className="font-mono text-3xl font-extrabold text-white tracking-tight">{score}</span>
-                <span className="font-mono text-[9px] uppercase tracking-widest text-[#94A3B8]">/ 100</span>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className={`font-mono text-[10px] uppercase tracking-widest px-3 py-1 rounded-full border ${getLevelBadgeClass(level, score)}`}>
-                  {level}
-                </span>
-                {confidence !== undefined && confidence !== null && (
-                  <span className="font-mono text-[10px] uppercase tracking-wider px-2.5 py-1 rounded-full border border-white/10 bg-[#05070B] text-[#94A3B8] font-semibold">
-                    {Math.round(confidence * 100)}% Confidence
-                  </span>
-                )}
-              </div>
-              <h2 className="font-display font-bold text-2xl tracking-tight text-white">
-                {score >= 61 ? "High Risk Scam Detected" : score >= 41 ? "Suspicious Activity Flagged" : "Verified Low Risk Profile"}
-              </h2>
-              <p className="text-[13px] text-[#94A3B8] leading-relaxed max-w-md">
-                Calculated from multi-signal analysis combining rule-based detection, AI inspection, and external threat intelligence.
-              </p>
-            </div>
+    <div className="bg-[#0F172A] border border-slate-800 rounded-lg overflow-hidden">
+      {/* Header Summary */}
+      <div className="p-6 border-b border-slate-800 bg-[#0B111E] flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div className="flex items-center gap-5">
+          <div className="w-20 h-20 rounded-lg border border-slate-800 bg-[#0A0F18] flex flex-col items-center justify-center flex-shrink-0">
+            <span className={`font-mono text-3xl font-bold ${getScoreColor(score)}`}>{score}</span>
+            <span className="font-mono text-[10px] text-slate-500">/ 100</span>
           </div>
 
-          {/* Quick Actions */}
-          <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
-            {onReset && (
-              <button
-                onClick={onReset}
-                className="font-mono text-[11px] uppercase tracking-widest bg-[#05070B] border border-white/10 text-white px-4 py-2.5 rounded-xl hover:border-white/20 transition-all cursor-pointer font-medium"
-              >
-                Analyze Another
-              </button>
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`text-xs font-medium px-2.5 py-0.5 rounded border ${getBadgeStyle(score)}`}>
+                {level}
+              </span>
+              {confirmedMalicious && (
+                <span className="text-xs font-medium px-2.5 py-0.5 rounded border bg-rose-500/20 text-rose-300 border-rose-500/40">
+                  Confirmed External Threat Match
+                </span>
+              )}
+              {confidence !== undefined && confidence !== null && (
+                <span className="text-xs font-mono px-2 py-0.5 rounded border border-slate-800 bg-slate-900 text-slate-300">
+                  Confidence: {Math.round(confidence * 100)}%
+                </span>
+              )}
+              {evidenceCoverage && (
+                <span className="text-xs font-mono px-2 py-0.5 rounded border border-slate-800 bg-slate-900 text-slate-300">
+                  Coverage: {evidenceCoverage.checkedSignals}/{evidenceCoverage.totalSignals} ({evidenceCoverage.coveragePercent}%)
+                </span>
+              )}
+            </div>
+            <h2 className="text-lg font-semibold text-slate-100">
+              {score >= 75
+                ? "Critical Threat Indicators Detected"
+                : score >= 50
+                  ? "High Risk Signals Identified"
+                  : score >= 25
+                    ? "Moderate Risk — Caution Advised"
+                    : "Low Risk Profile"}
+            </h2>
+            {scan.created_at && (
+              <p className="text-xs text-slate-400 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5" />
+                Checked: {new Date(scan.created_at).toLocaleString()}
+              </p>
             )}
-            <button
-              onClick={() => navigate("/dashboard")}
-              className="font-mono text-[11px] uppercase tracking-widest bg-gradient-to-r from-[#00F5A0] to-[#00D9FF] text-[#05070B] px-5 py-2.5 rounded-xl font-bold hover:shadow-[0_0_20px_rgba(0,245,160,0.3)] transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
-            >
-              View Dashboard <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
           </div>
         </div>
 
-        {/* Analysis Sources Badges */}
-        {sources.length > 0 && (
-          <div className="mt-5 flex items-center gap-2 flex-wrap">
-            <span className="font-mono text-[9px] uppercase tracking-wider text-[#94A3B8] font-bold">Analysis Sources:</span>
-            {sources.map((source, i) => (
-              <span
-                key={i}
-                className="font-mono text-[9px] uppercase tracking-wider px-2.5 py-1 rounded-md border border-white/10 bg-[#05070B] text-white/70 font-medium flex items-center gap-1.5"
-              >
-                {getSourceIcon(source)} {source}
-              </span>
-            ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => generateAnalysisPDF(scan)}
+            className="px-3 py-1.5 rounded-md border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Export PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/report-scam", { state: { scan } })}
+            className="px-3 py-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-xs font-medium text-rose-300 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Flag className="w-3.5 h-3.5" />
+            Report Scam
+          </button>
+          {onReset && (
+            <button
+              type="button"
+              onClick={onReset}
+              className="px-3 py-1.5 rounded-md border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-300 flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              New Scan
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Natural Language Assessment */}
+      {explanation && (
+        <div className="p-6 border-b border-slate-800 space-y-1.5">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Analysis Summary
+          </h3>
+          <p className="text-sm text-slate-200 leading-relaxed">{explanation}</p>
+        </div>
+      )}
+
+      {/* Detected Indicators (Expandable) */}
+      <div className="p-6 border-b border-slate-800 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Detected Indicators ({factors.length})
+          </h3>
+          {calculationBreakdown && (
+            <button
+              type="button"
+              onClick={() => setShowBreakdown(!showBreakdown)}
+              className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer"
+            >
+              {showBreakdown ? "Hide Calculation Breakdown" : "Show Calculation Breakdown"}
+              {showBreakdown ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          )}
+        </div>
+
+        {factors.length === 0 ? (
+          <div className="p-4 rounded-md border border-emerald-500/20 bg-emerald-500/5 flex items-center gap-2.5 text-sm text-emerald-300">
+            <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+            <span>No specific scam or phishing indicators triggered in the evaluated input.</span>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {factors.map((factor, idx) => {
+              const isOpen = expandedIdx === idx;
+              return (
+                <div
+                  key={factor.id || idx}
+                  className="rounded-md border border-slate-800 bg-[#0B111E] overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setExpandedIdx(isOpen ? null : idx)}
+                    className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-900/60 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className={`text-[11px] font-medium px-2 py-0.5 rounded border flex-shrink-0 ${getSeverityBadge(factor.severity)}`}>
+                        {factor.severity || "Medium"}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm text-slate-100 truncate">{factor.reason}</p>
+                        <p className="text-xs text-slate-400">{factor.category}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 flex-shrink-0">
+                      <span className="font-mono text-xs font-semibold text-slate-300">
+                        +{factor.score || 0}
+                      </span>
+                      {isOpen ? (
+                        <ChevronUp className="w-4 h-4 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400" />
+                      )}
+                    </div>
+                  </button>
+
+                  {isOpen && (
+                    <div className="px-4 py-3 border-t border-slate-800 bg-[#080C15] text-xs text-slate-300 space-y-1.5">
+                      {factor.explanation && <p><span className="text-slate-400">Explanation:</span> {factor.explanation}</p>}
+                      {factor.evidence && (
+                        <p>
+                          <span className="text-slate-400">Matched Evidence:</span>{" "}
+                          <code className="px-1.5 py-0.5 rounded bg-slate-900 text-amber-300 font-mono">
+                            {factor.evidence}
+                          </code>
+                        </p>
+                      )}
+                      {factor.baseWeight !== undefined && (
+                        <p>
+                          <span className="text-slate-400">Weight:</span> Base {factor.baseWeight} → Applied +{factor.score}
+                          {factor.deduplicatedNote ? ` (${factor.deduplicatedNote})` : ""}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Detailed Calculation Breakdown */}
+        {showBreakdown && calculationBreakdown && (
+          <div className="mt-4 p-4 rounded-md border border-slate-800 bg-[#080C15] space-y-3">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Score Calculation Breakdown
+            </h4>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-2.5 rounded border border-slate-800 bg-[#0F172A]">
+                <span className="text-slate-400 block">Raw Indicator Sum</span>
+                <span className="font-mono text-sm font-semibold text-slate-100">
+                  {calculationBreakdown.rawScore ?? 0}
+                </span>
+              </div>
+              <div className="p-2.5 rounded border border-slate-800 bg-[#0F172A]">
+                <span className="text-slate-400 block">Deduplicated Score</span>
+                <span className="font-mono text-sm font-semibold text-slate-100">
+                  {calculationBreakdown.deduplicatedScore ?? 0}
+                </span>
+              </div>
+              <div className="p-2.5 rounded border border-slate-800 bg-[#0F172A]">
+                <span className="text-slate-400 block">Normalized Rule Score</span>
+                <span className="font-mono text-sm font-semibold text-slate-100">
+                  {calculationBreakdown.normalizedScore ?? score}
+                </span>
+              </div>
+              <div className="p-2.5 rounded border border-slate-800 bg-[#0F172A]">
+                <span className="text-slate-400 block">Final Hybrid Score</span>
+                <span className={`font-mono text-sm font-semibold ${getScoreColor(score)}`}>
+                  {score}/100
+                </span>
+              </div>
+            </div>
+
+            {calculationBreakdown.hybridWeights && (
+              <div className="text-xs text-slate-400 flex flex-wrap gap-4 pt-1">
+                <span>
+                  Rule Engine: <strong className="text-slate-200">{calculationBreakdown.hybridWeights.ruleScore}</strong> ({Math.round(calculationBreakdown.hybridWeights.ruleWeight * 100)}%)
+                </span>
+                {calculationBreakdown.hybridWeights.aiScore !== null && (
+                  <span>
+                    Gemini AI: <strong className="text-slate-200">{calculationBreakdown.hybridWeights.aiScore}</strong> ({Math.round(calculationBreakdown.hybridWeights.aiWeight * 100)}%)
+                  </span>
+                )}
+                {calculationBreakdown.hybridWeights.intelScore !== null && (
+                  <span>
+                    Threat Intel: <strong className="text-slate-200">{calculationBreakdown.hybridWeights.intelScore}</strong> ({Math.round(calculationBreakdown.hybridWeights.intelWeight * 100)}%)
+                  </span>
+                )}
+                {calculationBreakdown.confirmedMaliciousOverride && (
+                  <span className="text-rose-400 font-medium">
+                    Confirmed Malicious Floor Applied (≥ 85)
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* AI Explanation Banner */}
-      {explanation && (
-        <div className="px-6 sm:px-8 py-5 border-b border-white/10 bg-[#080C13]/40 flex items-start gap-3.5">
-          <div className="p-2 rounded-xl bg-[#05070B] border border-white/10 flex-shrink-0 mt-0.5">
-            <Sparkles className="w-4 h-4 text-[#00F5A0]" />
-          </div>
-          <div className="text-[13.5px] leading-relaxed text-white">
-            <span className="font-mono text-[10px] uppercase tracking-widest text-[#00F5A0] block mb-1 font-bold">
-              ScamShield AI Explanation Summary
-            </span>
-            {explanation}
-          </div>
-        </div>
-      )}
-
-      {/* Score Breakdown (when multiple sources contributed) */}
-      {scoreBreakdown && (scoreBreakdown.aiScore !== null || scoreBreakdown.intelScore !== null) && (
-        <div className="px-6 sm:px-8 py-4 border-b border-white/10 bg-[#080C13]/20">
-          <span className="font-mono text-[10px] uppercase tracking-widest text-[#94A3B8] font-bold block mb-3">
-            Score Breakdown
-          </span>
-          <div className="flex items-center gap-3 flex-wrap">
-            <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-white/10 bg-[#05070B]">
-              <Cpu className="w-3.5 h-3.5 text-[#00F5A0]" />
-              <span className="font-mono text-[11px] text-white font-semibold">
-                Rules: {scoreBreakdown.ruleScore}/100
-              </span>
-              <span className="font-mono text-[9px] text-[#94A3B8]">
-                ({Math.round(scoreBreakdown.ruleWeight * 100)}%)
-              </span>
-            </div>
-            {scoreBreakdown.aiScore !== null && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-white/10 bg-[#05070B]">
-                <Sparkles className="w-3.5 h-3.5 text-[#00D9FF]" />
-                <span className="font-mono text-[11px] text-white font-semibold">
-                  AI: {scoreBreakdown.aiScore}/100
-                </span>
-                <span className="font-mono text-[9px] text-[#94A3B8]">
-                  ({Math.round(scoreBreakdown.aiWeight * 100)}%)
-                </span>
-              </div>
-            )}
-            {scoreBreakdown.intelScore !== null && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-white/10 bg-[#05070B]">
-                <Database className="w-3.5 h-3.5 text-amber-400" />
-                <span className="font-mono text-[11px] text-white font-semibold">
-                  Intel: {scoreBreakdown.intelScore}/100
-                </span>
-                <span className="font-mono text-[9px] text-[#94A3B8]">
-                  ({Math.round(scoreBreakdown.intelWeight * 100)}%)
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Threat Intelligence Section (URL scans) */}
-      {threatIntelligence && threatIntelligence.findings && threatIntelligence.findings.length > 0 && (
-        <div className="px-6 sm:px-8 py-5 border-b border-white/10 bg-[#080C13]/30">
-          <div className="flex items-center gap-2 mb-3">
-            <AlertTriangle className="w-4 h-4 text-amber-400" />
-            <span className="font-mono text-[10px] uppercase tracking-widest text-amber-400 font-bold">
-              External Threat Intelligence
-            </span>
-            <span className="font-mono text-[9px] text-[#94A3B8] uppercase tracking-wider">
-              Domain: {threatIntelligence.domain}
-            </span>
-          </div>
-          <div className="space-y-2">
-            {threatIntelligence.findings.map((finding, i) => (
-              <div key={i} className="flex items-start gap-3 p-3 rounded-lg border border-white/10 bg-[#05070B]">
-                <span className={`font-mono text-[9px] uppercase tracking-wider px-2 py-0.5 rounded-md flex-shrink-0 mt-0.5 ${getSeverityBadgeClass(finding.severity)}`}>
-                  {finding.severity}
-                </span>
-                <div className="flex-1">
-                  <span className="font-mono text-[9px] uppercase tracking-wider text-[#94A3B8] font-semibold block mb-0.5">
-                    {finding.source}
-                  </span>
-                  <p className="text-[12.5px] text-white leading-snug">{finding.finding}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Grid: Risk Factors & Recommendations */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-white/10">
-        {/* Left: Risk Factors */}
-        <div className="lg:col-span-7 p-6 sm:p-8 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display font-semibold text-[16px] tracking-tight flex items-center gap-2 text-white">
-              <ShieldAlert className="w-4 h-4 text-rose-400" />
-              Detected Risk Signals ({factors.length})
-            </h3>
-            <span className="font-mono text-[10px] text-[#94A3B8] uppercase tracking-wider font-semibold">
-              Signal Breakdown
-            </span>
-          </div>
-
-          {factors.length > 0 ? (
-            <div className="space-y-3 pt-1">
-              {factors.map((factor, idx) => (
-                <div
-                  key={idx}
-                  className="p-4 rounded-xl border border-white/10 bg-[#080C13] flex items-start justify-between gap-4 transition-all hover:border-white/20"
-                >
-                  <div className="space-y-1.5 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-mono text-[9px] uppercase tracking-wider text-[#94A3B8] font-semibold border border-white/10 px-2 py-0.5 rounded-md bg-[#05070B]">
-                        {factor.category || "General"}
-                      </span>
-                      <span className={`font-mono text-[9px] uppercase tracking-wider px-2 py-0.5 rounded-md ${getSeverityBadgeClass(factor.severity)}`}>
-                        {factor.severity || "Flag"}
-                      </span>
-                    </div>
-                    <p className="text-[13.5px] font-medium text-white leading-snug">
-                      {factor.reason || factor.description || factor}
-                    </p>
-                  </div>
-                  <span className="font-mono text-[11px] font-bold text-rose-400 bg-rose-500/10 px-2.5 py-1 rounded-lg border border-rose-500/20 flex-shrink-0">
-                    +{factor.score || 15} pts
+      {/* External Intelligence & Unavailable Checks */}
+      <div className="p-6 border-b border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div className="space-y-2.5">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Intelligence Sources Checked
+          </h3>
+          {checkedSources.length > 0 ? (
+            <div className="space-y-1.5">
+              {checkedSources.map((src, i) => (
+                <div key={i} className="flex items-center justify-between text-xs px-3 py-2 rounded border border-slate-800 bg-[#0B111E]">
+                  <span className="text-slate-200 font-medium">{src.name}</span>
+                  <span className={`font-mono ${src.status.includes("Threat") || src.status.includes("Match") || src.status.includes("Invalid") ? "text-rose-400" : "text-slate-400"}`}>
+                    {src.status}
                   </span>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="p-8 rounded-xl border border-dashed border-white/10 text-center text-[#94A3B8] text-[13.5px] space-y-2">
-              <CheckCircle2 className="w-8 h-8 text-[#00F5A0] mx-auto" />
-              <p className="font-medium text-white">No High-Risk Red Flags Detected</p>
-              <p className="text-xs text-[#94A3B8]">This opportunity passed all heuristic, AI, and threat intelligence checks.</p>
+            <div className="flex flex-wrap gap-1.5">
+              {sources.map((s, i) => (
+                <span key={i} className="text-xs px-2.5 py-1 rounded border border-slate-800 bg-[#0B111E] text-slate-300">
+                  {s}
+                </span>
+              ))}
             </div>
           )}
         </div>
 
-        {/* Right: Actionable Recommendations */}
-        <div className="lg:col-span-5 p-6 sm:p-8 space-y-4 bg-[#080C13]/30">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display font-semibold text-[16px] tracking-tight flex items-center gap-2 text-white">
-              <Lightbulb className="w-4 h-4 text-[#00D9FF]" />
-              Actionable Recommendations
-            </h3>
-            <span className="font-mono text-[10px] text-[#94A3B8] uppercase tracking-wider font-semibold">
-              Advice
-            </span>
-          </div>
-
-          <div className="space-y-2.5 pt-1">
-            {recommendations.map((rec, i) => (
-              <div key={i} className="flex items-start gap-3 p-3.5 rounded-xl border border-white/10 bg-[#0B111A]">
-                <span className="font-mono text-[10px] font-bold text-[#00D9FF] bg-[#05070B] w-5 h-5 rounded-md flex items-center justify-center border border-white/10 flex-shrink-0 mt-0.5">
-                  {i + 1}
-                </span>
-                <p className="text-[13px] text-white leading-relaxed font-normal">{rec}</p>
-              </div>
-            ))}
-          </div>
-
-          {/* Report Button */}
-          <div className="pt-4 border-t border-white/10">
-            <button
-              onClick={() => navigate("/report-scam", { state: { scan } })}
-              className="w-full font-mono text-[11px] uppercase tracking-widest border border-rose-500/30 text-rose-400 bg-rose-500/10 hover:border-rose-500 py-3 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer font-semibold shadow-xs"
-            >
-              <Flag className="w-3.5 h-3.5" /> Report Flagged Opportunity
-            </button>
-          </div>
+        <div className="space-y-2.5">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Unavailable / Skipped Checks
+          </h3>
+          {unavailableChecks.length === 0 ? (
+            <p className="text-xs text-slate-400 flex items-center gap-1.5">
+              <Info className="w-3.5 h-3.5" />
+              All applicable checks for this scan type completed.
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {unavailableChecks.map((u, i) => (
+                <div key={i} className="flex items-center justify-between gap-2 text-xs px-3 py-2 rounded border border-slate-800/80 bg-[#0B111E]/60">
+                  <span className="text-slate-300">{u.source}</span>
+                  <span className="text-slate-500 text-right truncate max-w-[220px]" title={u.reason}>
+                    {u.reason}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
-    </motion.div>
+
+      {/* Recommended Actions */}
+      <div className="p-6 space-y-2.5">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+          Recommended Actions
+        </h3>
+        <ul className="space-y-1.5">
+          {recommendations.map((rec, i) => (
+            <li key={i} className="text-sm text-slate-300 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+              <span>{rec}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
   );
 }

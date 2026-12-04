@@ -1,150 +1,149 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 
-export const generateAnalysisPDF = (job) => {
+export const generateAnalysisPDF = (scan) => {
   const doc = new jsPDF();
   const pageWidth = doc.internal.pageSize.getWidth();
 
-  // Header gradient bar
-  doc.setFillColor(79, 70, 229);
-  doc.rect(0, 0, pageWidth, 40, 'F');
+  const scanId = scan.id ?? "N/A";
+  const scanType = (scan.scan_type || scan.scanType || "job").toUpperCase();
+  const score = scan.risk_score !== undefined ? scan.risk_score : scan.riskScore || 0;
+  const riskLevel = scan.risk_level || scan.riskLevel || "Low Risk";
+  const createdAt = scan.created_at ? new Date(scan.created_at).toLocaleString() : new Date().toLocaleString();
+  const inputData = scan.input_data || {};
+  const factors = scan.risk_factors || scan.riskFactors || [];
+  const breakdown = scan.calculationBreakdown || scan.metadata?.calculationBreakdown || null;
+  const sources = scan.sources || scan.metadata?.sources || ["ScamShield Rule Engine"];
+  const recommendations = scan.recommendations || scan.metadata?.recommendations || [];
+  const explanation = scan.ai_explanation || scan.aiExplanation || "";
 
-  // Title
+  // Header
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, pageWidth, 36, "F");
   doc.setTextColor(255, 255, 255);
-  doc.setFontSize(24);
-  doc.setFont('helvetica', 'bold');
-  doc.text('JobShield', 14, 18);
-  doc.setFontSize(11);
-  doc.setFont('helvetica', 'normal');
-  doc.text('AI-Powered Job Scam Analysis Report', 14, 28);
-
-  // Report date
+  doc.setFontSize(20);
+  doc.setFont("helvetica", "bold");
+  doc.text("ScamShield", 14, 17);
   doc.setFontSize(10);
-  doc.text(`Generated: ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}`, 14, 35);
+  doc.setFont("helvetica", "normal");
+  doc.text("Threat & Fraud Analysis Report", 14, 25);
+  doc.text(`Scan ID: #${scanId}  |  Generated: ${new Date().toLocaleString()}`, 14, 31);
 
-  let yPosition = 52;
+  let y = 46;
 
-  // Risk Level Badge
-  doc.setTextColor(0, 0, 0);
-  const riskColor = job.risk_level === 'High Risk' ? [244, 63, 94] :
-                    job.risk_level === 'Medium Risk' ? [245, 158, 11] :
-                    [16, 185, 129];
+  // Risk Classification Badge + Score
+  const riskColor =
+    score >= 75 ? [244, 63, 94] : score >= 50 ? [249, 115, 22] : score >= 25 ? [245, 158, 11] : [16, 185, 129];
   doc.setFillColor(...riskColor);
-  doc.roundedRect(14, yPosition, 60, 12, 3, 3, 'F');
+  doc.roundedRect(14, y, 56, 11, 2, 2, "F");
   doc.setTextColor(255, 255, 255);
-  doc.setFontSize(11);
-  doc.setFont('helvetica', 'bold');
-  doc.text(job.risk_level, 44, yPosition + 8, { align: 'center' });
+  doc.setFontSize(10);
+  doc.setFont("helvetica", "bold");
+  doc.text(riskLevel, 42, y + 7.5, { align: "center" });
 
-  // Risk Score
-  doc.setTextColor(0, 0, 0);
-  doc.setFontSize(14);
-  doc.text(`Risk Score: ${job.risk_score}/100`, 82, yPosition + 8);
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(13);
+  doc.text(`Risk Score: ${score}/100`, 76, y + 7.5);
+  y += 18;
 
-  yPosition += 24;
+  // Scan Metadata Table
+  const inputSummaryRows = [
+    ["Scan ID", `#${scanId}`],
+    ["Input Category", scanType],
+    ["Date & Time", createdAt],
+  ];
 
-  // Job Details Table
-  doc.setFontSize(16);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(30, 41, 59);
-  doc.text('Job Details', 14, yPosition);
-  yPosition += 4;
-
-  autoTable(doc, {
-    startY: yPosition,
-    theme: 'grid',
-    headStyles: { fillColor: [79, 70, 229], fontSize: 11 },
-    bodyStyles: { fontSize: 10 },
-    columnStyles: { 0: { fontStyle: 'bold', cellWidth: 45 } },
-    body: [
-      ['Job Title', job.title || 'N/A'],
-      ['Company', job.company_name || 'N/A'],
-      ['Analysis Date', job.created_at ? new Date(job.created_at).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'N/A'],
-    ],
+  Object.entries(inputData).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && String(v).trim() !== "") {
+      inputSummaryRows.push([k, String(v).slice(0, 300)]);
+    }
   });
 
-  yPosition = doc.lastAutoTable.finalY + 12;
+  autoTable(doc, {
+    startY: y,
+    theme: "grid",
+    headStyles: { fillColor: [15, 23, 42], fontSize: 10 },
+    bodyStyles: { fontSize: 9 },
+    columnStyles: { 0: { fontStyle: "bold", cellWidth: 42 } },
+    head: [["Field", "Value"]],
+    body: inputSummaryRows,
+  });
 
-  // Description
-  doc.setFontSize(16);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(30, 41, 59);
-  doc.text('Job Description', 14, yPosition);
-  yPosition += 6;
+  y = doc.lastAutoTable.finalY + 10;
 
-  doc.setFontSize(10);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(71, 85, 105);
-  const descLines = doc.splitTextToSize(job.description || 'No description provided', pageWidth - 28);
-  doc.text(descLines, 14, yPosition);
-  yPosition += descLines.length * 5 + 10;
-
-  // Check if we need a new page
-  if (yPosition > 240) {
-    doc.addPage();
-    yPosition = 20;
+  // Analysis Summary
+  if (explanation) {
+    doc.setFontSize(12);
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(15, 23, 42);
+    doc.text("Analysis Summary", 14, y);
+    y += 5;
+    doc.setFontSize(9.5);
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(51, 65, 85);
+    const lines = doc.splitTextToSize(explanation, pageWidth - 28);
+    doc.text(lines, 14, y);
+    y += lines.length * 4.5 + 8;
   }
 
-  // Risk Reasons
-  const reasons = typeof job.reasons === 'string' ? JSON.parse(job.reasons) : (job.reasons || []);
-  if (reasons.length > 0) {
-    doc.setFontSize(16);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(30, 41, 59);
-    doc.text('Risk Factors Detected', 14, yPosition);
-    yPosition += 4;
-
+  // Detected Evidence Table
+  if (factors.length > 0) {
     autoTable(doc, {
-      startY: yPosition,
-      theme: 'striped',
-      headStyles: { fillColor: [244, 63, 94], fontSize: 11 },
-      bodyStyles: { fontSize: 10 },
-      head: [['#', 'Risk Factor']],
-      body: reasons.map((reason, i) => [i + 1, reason]),
+      startY: y,
+      theme: "striped",
+      headStyles: { fillColor: [225, 29, 72], fontSize: 9.5 },
+      bodyStyles: { fontSize: 8.5 },
+      head: [["Category", "Detected Indicator", "Severity", "Weight"]],
+      body: factors.map((f) => [
+        f.category || "General",
+        f.reason || "",
+        f.severity || "Medium",
+        `+${f.score ?? 0}`,
+      ]),
     });
-
-    yPosition = doc.lastAutoTable.finalY + 12;
+    y = doc.lastAutoTable.finalY + 10;
   }
 
-  // AI Explanation
-  if (job.ai_explanation) {
-    if (yPosition > 240) {
-      doc.addPage();
-      yPosition = 20;
-    }
-
-    doc.setFontSize(16);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(30, 41, 59);
-    doc.text('AI Analysis', 14, yPosition);
-    yPosition += 6;
-
-    doc.setFillColor(238, 242, 255);
-    const aiLines = doc.splitTextToSize(job.ai_explanation, pageWidth - 36);
-    const aiBoxHeight = aiLines.length * 5 + 10;
-    doc.roundedRect(14, yPosition - 2, pageWidth - 28, aiBoxHeight, 3, 3, 'F');
-    doc.setFontSize(10);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(55, 48, 163);
-    doc.text(aiLines, 18, yPosition + 4);
-    yPosition += aiBoxHeight + 10;
+  // Calculation Breakdown
+  if (breakdown) {
+    autoTable(doc, {
+      startY: y,
+      theme: "grid",
+      headStyles: { fillColor: [30, 41, 59], fontSize: 9.5 },
+      bodyStyles: { fontSize: 9 },
+      head: [["Calculation Metric", "Value"]],
+      body: [
+        ["Raw Indicator Sum", String(breakdown.rawScore ?? 0)],
+        ["Deduplicated Rule Score", String(breakdown.deduplicatedScore ?? 0)],
+        ["Normalized Rule Score", String(breakdown.normalizedScore ?? score)],
+        ["Final Hybrid Score", `${score}/100`],
+      ],
+    });
+    y = doc.lastAutoTable.finalY + 10;
   }
 
-  // Footer
-  const pageCount = doc.internal.getNumberOfPages();
-  for (let i = 1; i <= pageCount; i++) {
-    doc.setPage(i);
-    doc.setFontSize(8);
-    doc.setTextColor(148, 163, 184);
-    doc.text(
-      `JobShield Report — Page ${i} of ${pageCount} — Confidential`,
-      pageWidth / 2,
-      doc.internal.pageSize.getHeight() - 10,
-      { align: 'center' }
-    );
+  // Intelligence Sources
+  autoTable(doc, {
+    startY: y,
+    theme: "grid",
+    headStyles: { fillColor: [30, 41, 59], fontSize: 9.5 },
+    bodyStyles: { fontSize: 9 },
+    head: [["Intelligence Sources Checked"]],
+    body: sources.map((s) => [s]),
+  });
+  y = doc.lastAutoTable.finalY + 10;
+
+  // Recommended Actions
+  if (recommendations.length > 0) {
+    autoTable(doc, {
+      startY: y,
+      theme: "grid",
+      headStyles: { fillColor: [16, 185, 129], fontSize: 9.5 },
+      bodyStyles: { fontSize: 9 },
+      head: [["Recommended Actions"]],
+      body: recommendations.map((r) => [r]),
+    });
   }
 
-  // Download
-  const fileName = `JobShield_Report_${(job.title || 'Analysis').replace(/[^a-zA-Z0-9]/g, '_')}.pdf`;
-  doc.save(fileName);
+  doc.save(`ScamShield-Report-${scanType}-${scanId}.pdf`);
 };

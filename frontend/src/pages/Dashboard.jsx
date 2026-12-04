@@ -1,458 +1,394 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
-  ShieldAlert,
   Activity,
-  CheckCircle,
+  ShieldAlert,
+  Flag,
   RefreshCcw,
   Plus,
-  Briefcase,
-  MessageSquare,
-  CreditCard,
-  UserCheck,
-  Globe,
-  Trash2,
   Eye,
-  FileText,
+  FileDown,
   AlertTriangle,
-  Search,
+  Database,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
-import { motion, AnimatePresence } from "framer-motion";
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Cell,
+} from "recharts";
 
 import Navbar from "../components/Navbar";
 import LoadingSpinner from "../components/LoadingSpinner";
-import ChatBot from "../components/ChatBot";
 import RiskCard from "../components/RiskCard";
-
-import { getScanHistory, deleteScan } from "../services/scanService";
-import { getHistory, deleteJob } from "../services/jobService";
+import { getAnalytics, getSingleScan } from "../services/scanService";
 import { generateAnalysisPDF } from "../utils/pdfExport";
 
 function Dashboard() {
   const navigate = useNavigate();
-  const [scans, setScans] = useState([]);
+  const [analytics, setAnalytics] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
-
-  // Filter & Search
-  const [searchQuery, setSearchQuery] = useState("");
-  const [activeType, setActiveType] = useState("all");
-  const [activeLevel, setActiveLevel] = useState("all");
-
-  // Modal State
+  const [scanType, setScanType] = useState("all");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
   const [selectedScan, setSelectedScan] = useState(null);
 
-  const fetchData = async () => {
+  const loadAnalytics = useCallback(async () => {
     setIsLoading(true);
     try {
-      let allScans = [];
-      try {
-        const scanRes = await getScanHistory();
-        if (scanRes && scanRes.scans) {
-          allScans = scanRes.scans;
-        }
-      } catch (e) {
-        console.error("V2 scan history fetch error:", e);
-      }
+      const params = {};
+      if (scanType !== "all") params.scanType = scanType;
+      if (startDate) params.startDate = startDate;
+      if (endDate) params.endDate = endDate;
 
-      if (allScans.length === 0) {
-        try {
-          const legacyRes = await getHistory();
-          if (legacyRes && legacyRes.jobs) {
-            allScans = legacyRes.jobs.map((job) => ({
-              id: job.id,
-              scan_type: "job",
-              input_data: { title: job.title, companyName: job.company_name, description: job.description },
-              risk_score: job.risk_score,
-              risk_level: job.risk_level,
-              ai_explanation: job.ai_explanation,
-              created_at: job.created_at,
-              risk_factors: Array.isArray(job.reasons) ? job.reasons.map(r => ({ category: "Content Risk", reason: r, score: 15, severity: "High" })) : [],
-            }));
-          }
-        } catch (legacyErr) {
-          console.error("Legacy history fetch error:", legacyErr);
-        }
-      }
-
-      setScans(allScans);
+      const res = await getAnalytics(params);
+      setAnalytics(res.analytics);
     } catch (error) {
-      toast.error("Failed to load dashboard history");
+      toast.error(error.response?.data?.message || "Failed to load overview analytics");
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [scanType, startDate, endDate]);
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    loadAnalytics();
+  }, [loadAnalytics]);
 
-  // Compute Aggregated Statistics from real database scans
-  const stats = useMemo(() => {
-    const total = scans.length;
-    let critical = 0;
-    let high = 0;
-    let medium = 0;
-    let safeLow = 0;
-
-    const distribution = { job: 0, message: 0, payment: 0, recruiter: 0, url: 0 };
-
-    scans.forEach((s) => {
-      const level = s.risk_level || s.riskLevel;
-      const score = s.risk_score || s.riskScore || 0;
-      const type = s.scan_type || s.scanType || "job";
-
-      if (distribution[type] !== undefined) distribution[type]++;
-
-      if (score >= 81 || level === "Critical Risk") critical++;
-      else if (score >= 61 || level === "High Risk") high++;
-      else if (score >= 41 || level === "Medium Risk") medium++;
-      else safeLow++;
-    });
-
-    return { total, critical, high, medium, safeLow, distribution };
-  }, [scans]);
-
-  // Filtered Scans List
-  const filteredScans = useMemo(() => {
-    return scans.filter((s) => {
-      const type = s.scan_type || s.scanType || "job";
-      const level = s.risk_level || s.riskLevel || "";
-      const inputStr = JSON.stringify(s.input_data || {}).toLowerCase();
-
-      const matchesSearch = !searchQuery || inputStr.includes(searchQuery.toLowerCase());
-      const matchesType = activeType === "all" || type === activeType;
-      const matchesLevel =
-        activeLevel === "all" ||
-        (activeLevel === "critical" && (level === "Critical Risk" || (s.risk_score || 0) >= 81)) ||
-        (activeLevel === "high" && level === "High Risk") ||
-        (activeLevel === "medium" && level === "Medium Risk") ||
-        (activeLevel === "safe" && (level === "Low Risk" || level === "Safe"));
-
-      return matchesSearch && matchesType && matchesLevel;
-    });
-  }, [scans, searchQuery, activeType, activeLevel]);
-
-  const handleDelete = async (scanId) => {
-    if (!window.confirm("Are you sure you want to delete this scan record?")) return;
+  const handleInspectScan = async (scanId) => {
     try {
-      await deleteScan(scanId);
-      setScans(scans.filter((s) => s.id !== scanId));
-      if (selectedScan && selectedScan.id === scanId) setSelectedScan(null);
-      toast.success("Case file deleted");
-    } catch (e) {
-      try {
-        await deleteJob(scanId);
-        setScans(scans.filter((s) => s.id !== scanId));
-        toast.success("Case file deleted");
-      } catch (err) {
-        toast.error("Failed to delete scan file");
-      }
+      const res = await getSingleScan(scanId);
+      setSelectedScan(res.scan);
+    } catch {
+      toast.error("Failed to load scan details");
     }
   };
 
-  const getScanTypeIcon = (type) => {
-    if (type === "message") return <MessageSquare className="w-4 h-4 text-[#00D9FF]" />;
-    if (type === "payment") return <CreditCard className="w-4 h-4 text-amber-400" />;
-    if (type === "recruiter") return <UserCheck className="w-4 h-4 text-[#7C5CFC]" />;
-    if (type === "url") return <Globe className="w-4 h-4 text-[#00F5A0]" />;
-    return <Briefcase className="w-4 h-4 text-white" />;
-  };
-
   const getTitle = (scan) => {
-    const data = scan.input_data || {};
-    if (scan.scan_type === "job") return `${data.title || "Job Scan"} — ${data.companyName || ""}`;
-    if (scan.scan_type === "message") return `Message via ${data.platform || "Direct"}`;
-    if (scan.scan_type === "payment") return `Payment Demand (${data.amount || "N/A"})`;
-    if (scan.scan_type === "recruiter") return `Recruiter: ${data.name || data.email || "Unknown"}`;
-    if (scan.scan_type === "url") return `URL: ${data.url || "Link"}`;
-    return data.title || "Scam Analysis Case File";
+    const d = scan.input_data || {};
+    if (scan.scan_type === "job") return `${d.title || "Job Scan"}${d.companyName ? ` — ${d.companyName}` : ""}`;
+    if (scan.scan_type === "url") return d.url || "URL Scan";
+    if (scan.scan_type === "message") return `${d.platform || "Message"} Scan`;
+    if (scan.scan_type === "payment") return `Payment (${d.amount || "Request"})`;
+    if (scan.scan_type === "recruiter") return d.name || d.email || "Recruiter Scan";
+    return "Scan Record";
   };
 
-  if (isLoading) return <LoadingSpinner message="Loading Fraud Intelligence Console..." />;
+  const riskChartData = analytics
+    ? [
+        { name: "Low Risk", count: analytics.riskDistribution.low, color: "#10B981" },
+        { name: "Moderate", count: analytics.riskDistribution.moderate, color: "#F59E0B" },
+        { name: "High Risk", count: analytics.riskDistribution.high, color: "#F97316" },
+        { name: "Critical", count: analytics.riskDistribution.critical, color: "#F43F5E" },
+      ]
+    : [];
 
   return (
-    <div className="min-h-screen bg-[#05070B] text-[#F8FAFC] selection:bg-[#00F5A0] selection:text-[#05070B]">
+    <div className="min-h-screen bg-[#0A0F18] text-slate-100">
       <Navbar />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-white/10 pb-6">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {/* Header & Filters */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-5">
           <div>
-            <span className="font-mono text-[10px] uppercase tracking-widest text-[#00F5A0] font-bold">
-              AI Fraud Intelligence Unit
-            </span>
-            <h1 className="font-display font-bold text-3xl sm:text-4xl tracking-tight text-white mt-1">
-              Case File Dashboard
-            </h1>
-            <p className="text-[#94A3B8] text-[14px] mt-1 font-normal">
-              Monitor real-time threat telemetry, scan distributions, and historical intake.
+            <h1 className="text-2xl font-semibold text-slate-100">Overview</h1>
+            <p className="text-sm text-slate-400 mt-0.5">
+              Real-time telemetry from your PostgreSQL scan records and community threat reports.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
-            <button
-              onClick={fetchData}
-              className="font-mono text-[11px] uppercase tracking-widest border border-white/10 bg-[#080C13] hover:border-white/20 px-4 py-2.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer text-white font-medium shadow-xs"
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={scanType}
+              onChange={(e) => setScanType(e.target.value)}
+              aria-label="Filter by scanner category"
+              className="px-3 py-1.5 rounded-md bg-[#0F172A] border border-slate-800 text-xs text-slate-200 focus:border-emerald-500 outline-none"
             >
-              <RefreshCcw className="w-3.5 h-3.5" /> Refresh
-            </button>
-            <button
-              onClick={() => navigate("/scanner")}
-              className="font-mono text-[11px] uppercase tracking-widest bg-gradient-to-r from-[#00F5A0] to-[#00D9FF] text-[#05070B] px-5 py-2.5 rounded-xl hover:shadow-[0_0_20px_rgba(0,245,160,0.3)] transition-all flex items-center gap-1.5 cursor-pointer font-bold shadow-xs"
-            >
-              <Plus className="w-4 h-4" /> Execute Scan
-            </button>
-          </div>
-        </div>
+              <option value="all">All Scanners</option>
+              <option value="job">Job Scanner</option>
+              <option value="url">URL Scanner</option>
+              <option value="message">Message Scanner</option>
+              <option value="payment">Payment Scanner</option>
+              <option value="recruiter">Recruiter Scanner</option>
+            </select>
 
-        {/* Stats Metrics Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3 }}
-            className="p-5 rounded-2xl border border-white/10 bg-[#0B111A] space-y-2 shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-[10px] uppercase tracking-widest text-[#94A3B8] font-bold">Total Scans</span>
-              <Activity className="w-4 h-4 text-[#94A3B8]" />
-            </div>
-            <p className="font-mono text-3xl font-extrabold text-white">{stats.total}</p>
-            <p className="text-[12px] text-[#94A3B8]">Processed across all modules</p>
-          </motion.div>
-
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3, delay: 0.05 }}
-            className="p-5 rounded-2xl border border-rose-500/30 bg-rose-500/10 space-y-2 shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-[10px] uppercase tracking-widest text-rose-400 font-extrabold">Critical Risk</span>
-              <ShieldAlert className="w-4 h-4 text-rose-400" />
-            </div>
-            <p className="font-mono text-3xl font-extrabold text-rose-400">{stats.critical}</p>
-            <p className="text-[12px] text-rose-300 font-medium">Immediate caution required</p>
-          </motion.div>
-
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3, delay: 0.1 }}
-            className="p-5 rounded-2xl border border-rose-400/20 bg-[#0B111A] space-y-2 shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-[10px] uppercase tracking-widest text-rose-400 font-extrabold">High Risk</span>
-              <AlertTriangle className="w-4 h-4 text-rose-400" />
-            </div>
-            <p className="font-mono text-3xl font-extrabold text-rose-400">{stats.high}</p>
-            <p className="text-[12px] text-rose-400 font-medium">High probability scam flags</p>
-          </motion.div>
-
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3, delay: 0.15 }}
-            className="p-5 rounded-2xl border border-[#00F5A0]/30 bg-[#00F5A0]/10 space-y-2 shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-[10px] uppercase tracking-widest text-[#00F5A0] font-extrabold">Verified / Safe</span>
-              <CheckCircle className="w-4 h-4 text-[#00F5A0]" />
-            </div>
-            <p className="font-mono text-3xl font-extrabold text-[#00F5A0]">{stats.safeLow}</p>
-            <p className="text-[12px] text-[#00F5A0] font-medium">Minimal threat profiles</p>
-          </motion.div>
-        </div>
-
-        {/* Scam Type Distribution Breakdown */}
-        <div className="p-6 rounded-2xl border border-white/10 bg-[#0B111A] space-y-4 shadow-xl">
-          <span className="font-mono text-[10px] uppercase tracking-widest text-[#94A3B8] block font-bold">
-            Scam Type Distribution Breakdown
-          </span>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            {[
-              { type: "job", label: "Job Scans", count: stats.distribution.job, icon: Briefcase },
-              { type: "message", label: "Messages", count: stats.distribution.message, icon: MessageSquare },
-              { type: "payment", label: "Payments", count: stats.distribution.payment, icon: CreditCard },
-              { type: "recruiter", label: "Recruiters", count: stats.distribution.recruiter, icon: UserCheck },
-              { type: "url", label: "URL Links", count: stats.distribution.url, icon: Globe },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <div key={item.type} className="p-3.5 rounded-xl border border-white/10 bg-[#080C13] flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Icon className="w-4 h-4 text-[#94A3B8]" />
-                    <span className="font-display text-[13px] font-medium text-white">{item.label}</span>
-                  </div>
-                  <span className="font-mono text-[13px] font-bold text-[#00F5A0]">{item.count}</span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Filter Controls Bar */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 bg-[#0B111A] p-4 rounded-2xl border border-white/10 shadow-xl">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[#94A3B8] absolute left-3.5 top-3" />
             <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search case files by keyword, title, sender, or entity..."
-              className="w-full pl-10 pr-4 py-2 text-[13px] rounded-xl bg-[#080C13] border border-white/10 focus:border-[#00F5A0] text-white outline-none"
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              aria-label="Start date"
+              className="px-2.5 py-1.5 rounded-md bg-[#0F172A] border border-slate-800 text-xs text-slate-200 focus:border-emerald-500 outline-none"
             />
-          </div>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              aria-label="End date"
+              className="px-2.5 py-1.5 rounded-md bg-[#0F172A] border border-slate-800 text-xs text-slate-200 focus:border-emerald-500 outline-none"
+            />
 
-          <div className="flex items-center gap-3">
-            <select
-              value={activeType}
-              onChange={(e) => setActiveType(e.target.value)}
-              className="px-3.5 py-2 rounded-xl font-mono text-[11px] uppercase tracking-wider bg-[#080C13] border border-white/10 text-white outline-none cursor-pointer"
+            <button
+              type="button"
+              onClick={loadAnalytics}
+              className="px-3 py-1.5 rounded-md border border-slate-800 bg-[#0F172A] hover:bg-slate-800 text-xs text-slate-300 flex items-center gap-1.5 cursor-pointer"
             >
-              <option value="all">All Scanner Types</option>
-              <option value="job">Job Scans</option>
-              <option value="message">Messages</option>
-              <option value="payment">Payments</option>
-              <option value="recruiter">Recruiters</option>
-              <option value="url">URLs</option>
-            </select>
+              <RefreshCcw className="w-3.5 h-3.5" />
+              Refresh
+            </button>
 
-            <select
-              value={activeLevel}
-              onChange={(e) => setActiveLevel(e.target.value)}
-              className="px-3.5 py-2 rounded-xl font-mono text-[11px] uppercase tracking-wider bg-[#080C13] border border-white/10 text-white outline-none cursor-pointer"
+            <button
+              type="button"
+              onClick={() => navigate("/scanner")}
+              className="px-3.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
             >
-              <option value="all">All Risk Levels</option>
-              <option value="critical">Critical Risk (81-100)</option>
-              <option value="high">High Risk (61-80)</option>
-              <option value="medium">Medium Risk (41-60)</option>
-              <option value="safe">Safe / Low Risk (0-40)</option>
-            </select>
+              <Plus className="w-3.5 h-3.5" />
+              New Scan
+            </button>
           </div>
         </div>
 
-        {/* Case Files Feed */}
-        {filteredScans.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {filteredScans.map((scan) => {
-              const score = scan.risk_score || scan.riskScore || 0;
-              const level = scan.risk_level || scan.riskLevel || "Low Risk";
-              const type = scan.scan_type || scan.scanType || "job";
+        {isLoading ? (
+          <LoadingSpinner message="Loading analytics from database..." />
+        ) : !analytics || analytics.totalScans === 0 ? (
+          <div className="rounded-lg border border-slate-800 bg-[#0F172A] p-12 text-center space-y-3">
+            <Activity className="w-10 h-10 text-slate-500 mx-auto" />
+            <h2 className="text-lg font-medium text-slate-200">No scan records found</h2>
+            <p className="text-sm text-slate-400 max-w-md mx-auto">
+              Run your first job, URL, message, payment, or recruiter scan to populate real analytics and threat trends.
+            </p>
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => navigate("/scanner")}
+                className="px-4 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white cursor-pointer"
+              >
+                Open Scanner
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* KPI Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="p-5 rounded-lg border border-slate-800 bg-[#0F172A]">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>Total Scans</span>
+                  <Activity className="w-4 h-4 text-slate-500" />
+                </div>
+                <p className="font-mono text-2xl font-bold text-slate-100 mt-2">{analytics.totalScans}</p>
+                <p className="text-xs text-slate-500 mt-1">All recorded evaluations</p>
+              </div>
 
-              return (
-                <motion.div
-                  key={scan.id}
-                  layout
-                  initial={{ opacity: 0, scale: 0.98 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.98 }}
-                  className="p-5 rounded-2xl border border-white/10 bg-[#0B111A] flex flex-col justify-between space-y-4 hover:border-white/20 transition-all shadow-xl"
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        {getScanTypeIcon(type)}
-                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8] border border-white/10 px-2 py-0.5 rounded-md bg-[#080C13] font-semibold">
-                          {type}
-                        </span>
+              <div className="p-5 rounded-lg border border-slate-800 bg-[#0F172A]">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>Unique Threats</span>
+                  <ShieldAlert className="w-4 h-4 text-rose-400" />
+                </div>
+                <p className="font-mono text-2xl font-bold text-rose-400 mt-2">{analytics.uniqueThreats}</p>
+                <p className="text-xs text-slate-500 mt-1">Distinct flagged entities (score ≥ 50)</p>
+              </div>
+
+              <div className="p-5 rounded-lg border border-slate-800 bg-[#0F172A]">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>High / Critical Scans</span>
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                </div>
+                <p className="font-mono text-2xl font-bold text-amber-400 mt-2">
+                  {analytics.riskDistribution.high + analytics.riskDistribution.critical}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  {analytics.riskDistribution.critical} critical · {analytics.riskDistribution.high} high
+                </p>
+              </div>
+
+              <div className="p-5 rounded-lg border border-slate-800 bg-[#0F172A]">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>Community Reports</span>
+                  <Flag className="w-4 h-4 text-emerald-400" />
+                </div>
+                <p className="font-mono text-2xl font-bold text-slate-100 mt-2">
+                  {analytics.communityReports.total_community_reports}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  {analytics.communityReports.confirmed_reports} confirmed · {analytics.communityReports.my_reports} yours
+                </p>
+              </div>
+            </div>
+
+            {/* Charts Row */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* Daily Trends */}
+              <div className="lg:col-span-2 p-5 rounded-lg border border-slate-800 bg-[#0F172A] space-y-4">
+                <h2 className="text-sm font-semibold text-slate-200">Daily Scan & Threat Trends</h2>
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={analytics.dailyTrends}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                      <XAxis dataKey="date" stroke="#64748B" fontSize={11} />
+                      <YAxis stroke="#64748B" fontSize={11} allowDecimals={false} />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: "#0F172A", borderColor: "#1E293B", fontSize: "12px" }}
+                      />
+                      <Area type="monotone" dataKey="total" name="Total Scans" stroke="#10B981" fill="#10B981" fillOpacity={0.15} />
+                      <Area type="monotone" dataKey="flagged" name="Flagged (≥50)" stroke="#F43F5E" fill="#F43F5E" fillOpacity={0.2} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Risk Distribution */}
+              <div className="p-5 rounded-lg border border-slate-800 bg-[#0F172A] space-y-4">
+                <h2 className="text-sm font-semibold text-slate-200">Risk Distribution</h2>
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={riskChartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                      <XAxis dataKey="name" stroke="#64748B" fontSize={11} />
+                      <YAxis stroke="#64748B" fontSize={11} allowDecimals={false} />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: "#0F172A", borderColor: "#1E293B", fontSize: "12px" }}
+                      />
+                      <Bar dataKey="count" name="Scans" radius={[4, 4, 0, 0]}>
+                        {riskChartData.map((entry, idx) => (
+                          <Cell key={idx} fill={entry.color} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </div>
+
+            {/* Category Breakdown, Top Indicators & Detection Sources */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* Scanner Categories */}
+              <div className="p-5 rounded-lg border border-slate-800 bg-[#0F172A] space-y-3">
+                <h2 className="text-sm font-semibold text-slate-200">Scans by Category</h2>
+                <div className="space-y-2.5">
+                  {analytics.scamCategories.map((c) => (
+                    <div key={c.category} className="space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="capitalize text-slate-300">{c.category}</span>
+                        <span className="font-mono text-slate-400">{c.count}</span>
                       </div>
-                      <span className="font-mono text-[10px] text-[#94A3B8]">
-                        {new Date(scan.created_at || Date.now()).toLocaleDateString()}
-                      </span>
+                      <div className="h-1.5 rounded bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500"
+                          style={{ width: `${Math.round((c.count / Math.max(analytics.totalScans, 1)) * 100)}%` }}
+                        />
+                      </div>
                     </div>
+                  ))}
+                </div>
+              </div>
 
-                    <h3 className="font-display font-semibold text-[16px] text-white line-clamp-1">
-                      {getTitle(scan)}
-                    </h3>
-
-                    {scan.ai_explanation && (
-                      <p className="text-[13px] text-[#94A3B8] line-clamp-2 leading-relaxed">
-                        {scan.ai_explanation}
-                      </p>
-                    )}
+              {/* Most Frequently Detected Indicators */}
+              <div className="p-5 rounded-lg border border-slate-800 bg-[#0F172A] space-y-3">
+                <h2 className="text-sm font-semibold text-slate-200">Top Detected Indicators</h2>
+                {analytics.topIndicators.length === 0 ? (
+                  <p className="text-xs text-slate-500">No risk indicators recorded yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {analytics.topIndicators.slice(0, 5).map((ind, idx) => (
+                      <div key={idx} className="flex items-start justify-between gap-2 text-xs border-b border-slate-800/70 pb-2 last:border-0">
+                        <span className="text-slate-300 line-clamp-2">{ind.reason}</span>
+                        <span className="font-mono text-slate-400 flex-shrink-0">{ind.occurrences}×</span>
+                      </div>
+                    ))}
                   </div>
+                )}
+              </div>
 
-                  <div className="flex items-center justify-between pt-3 border-t border-white/10">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11px] font-bold text-white">Score: {score}/100</span>
-                      <span className={`font-mono text-[9px] uppercase tracking-wider px-2 py-0.5 rounded-md border ${
-                        score >= 81 ? "border-rose-500/40 bg-rose-500/10 text-rose-400 font-bold" :
-                        score >= 61 ? "border-rose-500/30 bg-rose-500/10 text-rose-400 font-bold" :
-                        score >= 41 ? "border-amber-500/30 bg-amber-500/10 text-amber-400 font-semibold" :
-                        "border-[#00F5A0]/30 bg-[#00F5A0]/10 text-[#00F5A0] font-semibold"
-                      }`}>
-                        {level}
-                      </span>
+              {/* Detection Source Breakdown */}
+              <div className="p-5 rounded-lg border border-slate-800 bg-[#0F172A] space-y-3">
+                <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
+                  <Database className="w-4 h-4 text-slate-400" />
+                  Detection Source Breakdown
+                </h2>
+                <div className="space-y-2">
+                  {analytics.detectionSources.map((src, idx) => (
+                    <div key={idx} className="flex items-center justify-between text-xs px-3 py-2 rounded border border-slate-800 bg-[#0B111E]">
+                      <span className="text-slate-200">{src.name}</span>
+                      <span className="font-mono text-slate-400">{src.count} scans</span>
                     </div>
+                  ))}
+                </div>
+              </div>
+            </div>
 
-                    <div className="flex items-center gap-1.5">
+            {/* Recent Scan Activity */}
+            <div className="rounded-lg border border-slate-800 bg-[#0F172A] overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-200">Recent Scan Activity</h2>
+                <button
+                  type="button"
+                  onClick={() => navigate("/history")}
+                  className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                >
+                  View all history →
+                </button>
+              </div>
+              <div className="divide-y divide-slate-800">
+                {analytics.recentScans.map((scan) => (
+                  <div key={scan.id} className="px-5 py-3 flex items-center justify-between gap-4 hover:bg-slate-900/40">
+                    <div className="min-w-0">
+                      <p className="text-sm text-slate-200 truncate">{getTitle(scan)}</p>
+                      <p className="text-xs text-slate-500 capitalize">
+                        {scan.scan_type} · {new Date(scan.created_at).toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 flex-shrink-0">
+                      <span className="font-mono text-xs font-semibold text-slate-200">
+                        {scan.risk_score}/100
+                      </span>
                       <button
-                        onClick={() => setSelectedScan(scan)}
-                        className="p-2 rounded-lg border border-white/10 hover:border-white/20 text-white transition-colors cursor-pointer"
-                        title="View Full Case File"
+                        type="button"
+                        onClick={() => handleInspectScan(scan.id)}
+                        className="p-1.5 rounded border border-slate-800 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                        title="Inspect scan"
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => generateAnalysisPDF(scan)}
-                        className="p-2 rounded-lg border border-white/10 hover:border-white/20 text-white transition-colors cursor-pointer"
-                        title="Export PDF Report"
+                        className="p-1.5 rounded border border-slate-800 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                        title="Export PDF"
                       >
-                        <FileText className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDelete(scan.id)}
-                        className="p-2 rounded-lg border border-white/10 hover:border-rose-500/40 text-rose-400 transition-colors cursor-pointer"
-                        title="Delete Case File"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <FileDown className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
-                </motion.div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="p-12 rounded-2xl border border-dashed border-white/10 bg-[#0B111A] text-center space-y-3">
-            <ShieldAlert className="w-10 h-10 text-[#94A3B8] mx-auto" />
-            <h3 className="font-display font-semibold text-lg text-white">No Case Files Match Filter</h3>
-            <p className="text-[13.5px] text-[#94A3B8] max-w-sm mx-auto">
-              No scan records match your active search terms or risk filters. Try clearing your filters or execute a new scan.
-            </p>
-            <button
-              onClick={() => navigate("/scanner")}
-              className="font-mono text-[11px] uppercase tracking-widest bg-gradient-to-r from-[#00F5A0] to-[#00D9FF] text-[#05070B] px-5 py-2.5 rounded-xl transition-all inline-flex items-center gap-1.5 cursor-pointer mt-2 font-bold"
-            >
-              Start New Scan
-            </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Inspect Modal */}
+        {selectedScan && (
+          <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 overflow-y-auto">
+            <div className="max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+              <div className="flex justify-end mb-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedScan(null)}
+                  className="px-3 py-1 rounded bg-slate-800 text-xs text-slate-200 hover:bg-slate-700 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+              <RiskCard scan={selectedScan} />
+            </div>
           </div>
         )}
       </main>
-
-      {/* Selected Scan Modal */}
-      <AnimatePresence>
-        {selectedScan && (
-          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              transition={{ duration: 0.2 }}
-              className="max-w-4xl w-full my-8"
-            >
-              <RiskCard
-                scan={selectedScan}
-                onReset={() => setSelectedScan(null)}
-              />
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      <ChatBot />
     </div>
   );
 }
